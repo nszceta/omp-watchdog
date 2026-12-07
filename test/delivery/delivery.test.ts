@@ -278,6 +278,31 @@ test("six escaped blocks cite actual event lines; the rest are counted with the 
   expect(rt.state().advisories["stalled:6"]?.state).toBe("delivered");
 });
 
+function addUnrelatedEntries(timestamp: string) {
+  for (let i = 1; i <= 600; i++)
+    host.entries.push({
+      type: "custom_message",
+      id: String(i),
+      parentId: host.entries.at(-1)?.id ?? null,
+      timestamp,
+      customType: "other",
+      content: "deferred",
+      display: true,
+    });
+}
+
+test("history accumulated before a new wake does not delay its second-tick retry", async () => {
+  host.idle = false;
+  addUnrelatedEntries(new Date(host.now()).toISOString());
+  raise("A");
+  await Promise.resolve();
+  await host.advance(2000);
+  expect(host.messages.map((m) => m.options)).toEqual([
+    { deliverAs: "aside" },
+    { deliverAs: "aside" },
+  ]);
+});
+
 test("a restarted lead does not retry while recovering a receipt deep in the active branch", async () => {
   const key = raise("A");
   await Promise.resolve();
@@ -295,16 +320,7 @@ test("a restarted lead does not retry while recovering a receipt deep in the act
     content: sent.content,
     display: true,
   });
-  for (let i = 1; i <= 600; i++)
-    host.entries.push({
-      type: "custom_message",
-      id: String(i),
-      parentId: String(i - 1),
-      timestamp: older,
-      customType: "other",
-      content: "deferred",
-      display: true,
-    });
+  addUnrelatedEntries(older);
   await host.advance(6000);
   expect(rt.state().advisories[key]?.state).toBe("delivered");
   expect(host.messages).toEqual([]);

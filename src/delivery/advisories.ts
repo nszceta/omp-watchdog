@@ -65,6 +65,11 @@ export function startDelivery(rt: Runtime) {
       )
         notes.push(a);
     }
+    if (!awaiting.size && (wakes.length || notes.length)) {
+      // With no outstanding sends, nothing already in the session can be our next receipt.
+      leaf = rt.host.sessionLeafId();
+      scan = undefined;
+    }
     if (wakes.length) send(rt, log, wakes, "wake");
     if (notes.length) send(rt, log, notes, "note");
   }
@@ -133,7 +138,6 @@ export function startDelivery(rt: Runtime) {
     schedule();
   });
   for (const a of Object.values(rt.state().advisories)) classify(a);
-  if (!awaiting.size) leaf = rt.host.sessionLeafId();
   schedule();
   rt.every(policy.tickSeconds, () => {
     // A receipt may still be on an older page (or newly appended above our scan head).

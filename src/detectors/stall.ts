@@ -7,7 +7,10 @@ const minute = 60_000;
 export const STALL_ANSWER_MINUTES = 2;
 
 export function stallPrompt(minutes: number): string {
-  return `You showed no activity for ${minutes} minutes. Call watchdog_justify with the reason and the minutes you expect to stay stopped. Ignore this message if you are working again.`;
+  const wholeMinutes = Number.isInteger(minutes);
+  const amount = wholeMinutes ? minutes : Math.round(minutes * 60);
+  const unit = wholeMinutes ? "minute" : "second";
+  return `You showed no activity for ${amount} ${unit}${amount === 1 ? "" : "s"}. Call watchdog_justify with the reason and the minutes you expect to stay stopped. Ignore this message if you are working again.`;
 }
 
 function dueAt(at: number, stallMinutes: number, coverEnd: number) {
@@ -17,7 +20,7 @@ function dueAt(at: number, stallMinutes: number, coverEnd: number) {
 function watchWorker(rt: Runtime) {
   const { host } = rt;
   if (host.capabilities().self_steer.status !== "available") return;
-  let activity: number | undefined;
+  let activity = host.isIdle() ? undefined : rt.now();
   let asked = false;
   const active = () => {
     if (activity !== undefined) activity = rt.now();
@@ -68,7 +71,7 @@ function watchWorker(rt: Runtime) {
       }
     if (asked || now < dueAt(activity, stallMinutes, coverEnd)) return;
     asked = true;
-    return host.sendUserMessage(stallPrompt(Math.floor((now - activity) / minute)), {
+    return host.sendUserMessage(stallPrompt((now - activity) / minute), {
       deliverAs: "steer",
       attribution: "agent",
     });

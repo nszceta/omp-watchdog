@@ -208,6 +208,35 @@ async function worker(steer = true) {
   await start(host.now(), true, steer);
 }
 
+test("relocating a worker counts silence from restart only if a turn is in progress", async () => {
+  await worker();
+  host.idle = false;
+  await host.emit("agent_start");
+  await host.advance(2 * minute);
+  host.artifactsDir = join(root, "relocated");
+  await host.advance(15_000); // The managed tick restarts the role after the move.
+  await host.advance(5 * minute - 1);
+  expect(host.userMessages).toEqual([]);
+  await host.advance(1);
+  expect(host.userMessages).toHaveLength(1);
+
+  await host.emit("agent_end");
+  host.idle = true;
+  host.artifactsDir = join(root, "idle");
+  await host.advance(10 * minute);
+  expect(host.userMessages).toHaveLength(1);
+});
+
+test("a sub-minute stall names the elapsed seconds in its prompt", async () => {
+  const command = host.commands.get("watchdog");
+  assert(command);
+  await command.handler("policy stallMinutes 0.25", host.ctx);
+  await worker();
+  await host.emit("agent_start");
+  await host.advance(15_000);
+  expect(host.userMessages).toMatchObject([{ content: expect.stringContaining("15 seconds") }]);
+});
+
 test("a subagent gets one steer per silent period during a continuing turn", async () => {
   await worker();
   await host.advance(6 * minute);

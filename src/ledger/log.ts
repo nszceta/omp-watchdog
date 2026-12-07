@@ -87,32 +87,51 @@ function storeBlob(blobs: string, content: string, extension: "txt" | "json") {
 function pack(record: LedgerRecord, blobs: string): string {
   const line = JSON.stringify(record);
   let bytes = Buffer.byteLength(line) + 1;
-  if (bytes <= MAX_LINE) return `${line}\n`;
-  // Only the overflow path needs a writable copy. Prefer the legacy text format
-  // when it suffices; don't write a forest of small blobs for one large array.
+  // Ordinary inline records have no blob markers and need no wire metadata.
+  // An explicit empty map distinguishes literal markers from legacy text refs.
+  if (bytes <= MAX_LINE && !line.includes('"blob"')) return `${line}\n`;
+  const textHeader = ',"textBlobs":[]}';
+  bytes += textHeader.length - 1;
+  if (bytes <= MAX_LINE) return `${line.slice(0, -1)}${textHeader}\n`;
   const wire: Record<string, unknown> = JSON.parse(line);
-  type Candidate = { parent: Record<string, unknown>; key: string; content: string; saved: number };
+  type Candidate = {
+    parent: Record<string, unknown>;
+    path: string[];
+    content: string;
+    saved: number;
+  };
+  const textBlobs: string[][] = [];
   const strings: Candidate[] = [];
   let textSavings = 0;
+  const path: string[] = [];
   function visit(parent: Record<string, unknown>) {
     for (const [key, value] of Object.entries(parent)) {
       if (parent === wire && (key === "type" || (key === "agent" && isAgentType(record.type))))
         continue;
       if (typeof value === "string") {
-        const saved = Buffer.byteLength(JSON.stringify(value)) - 75; // {"blob":"<64 hex>"}
+        const shrink = Buffer.byteLength(JSON.stringify(value)) - 75; // {"blob":"<64 hex>"}
+        if (shrink <= 0) continue;
+        const parts = [...path, key];
+        // Budget the path itself (including JSON escaping), plus its comma.
+        const saved = shrink - Buffer.byteLength(JSON.stringify(parts)) - 1;
         if (saved > 0) {
-          strings.push({ parent, key, content: value, saved });
+          strings.push({ parent, path: parts, content: value, saved });
           textSavings += saved;
         }
-      } else if (value && typeof value === "object") visit(value as Record<string, unknown>);
+      } else if (value && typeof value === "object") {
+        path.push(key);
+        visit(value as Record<string, unknown>);
+        path.pop();
+      }
     }
   }
   visit(wire);
   const spillContainers = bytes - textSavings > MAX_LINE;
+  wire.textBlobs = textBlobs;
   if (spillContainers) {
     // The largest container is necessarily a top-level field. Spill original
     // JSON, not a partially text-packed value that needs recursive blob reads.
-    const containers: Omit<Candidate, "parent">[] = [];
+    const containers: { key: string; content: string; saved: number }[] = [];
     for (const [key, value] of Object.entries(wire)) {
       if (!value || typeof value !== "object") continue;
       const content = JSON.stringify(value);
@@ -131,10 +150,11 @@ function pack(record: LedgerRecord, blobs: string): string {
       if (bytes <= MAX_LINE) return `${JSON.stringify(wire)}\n`;
     }
   }
-  for (const { parent, key, content, saved } of strings.sort((a, b) => b.saved - a.saved)) {
+  for (const { parent, path, content, saved } of strings.sort((a, b) => b.saved - a.saved)) {
     // If all containers were externalized only top-level strings remain inline.
     if (spillContainers && parent !== wire) continue;
-    parent[key] = { blob: storeBlob(blobs, content, "txt") };
+    parent[path[path.length - 1] as string] = { blob: storeBlob(blobs, content, "txt") };
+    textBlobs.push(path);
     bytes -= saved;
     if (bytes <= MAX_LINE) break;
   }
@@ -192,22 +212,53 @@ export function openLog(path: string, clock: () => number) {
   };
 }
 
+function isTextRef(value: unknown): value is { blob: string } {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "blob" in value &&
+    typeof value.blob === "string" &&
+    /^[0-9a-f]{64}$/.test(value.blob) &&
+    Object.keys(value).length === 1
+  );
+}
+
 function unpack(line: string, blobs: string): LedgerRecord | null {
-  if (!line.includes('"blob"') && !line.includes('"jsonBlobs"')) return parseRecord(line);
+  if (!line.includes('"blob"') && !line.includes('"jsonBlobs"') && !line.includes('"textBlobs"'))
+    return parseRecord(line);
   let value: unknown;
   try {
-    value = JSON.parse(line, (_key, item: unknown) => {
-      if (
-        item &&
-        typeof item === "object" &&
-        "blob" in item &&
-        typeof item.blob === "string" &&
-        /^[0-9a-f]{64}$/.test(item.blob) &&
-        Object.keys(item).length === 1
-      )
-        return readFileSync(join(blobs, `${item.blob}.txt`), "utf8");
-      return item;
-    });
+    value = JSON.parse(line);
+    if (value && typeof value === "object" && "textBlobs" in value) {
+      const refs = value.textBlobs;
+      if (!Array.isArray(refs)) return null;
+      for (const path of refs) {
+        if (!Array.isArray(path) || !path.length) return null;
+        let parent: unknown = value;
+        for (const [i, key] of path.entries()) {
+          if (
+            typeof key !== "string" ||
+            !parent ||
+            typeof parent !== "object" ||
+            !Object.hasOwn(parent, key)
+          )
+            return null;
+          const fields = parent as Record<string, unknown>;
+          const item = fields[key];
+          if (i + 1 === path.length) {
+            if (!isTextRef(item)) return null;
+            fields[key] = readFileSync(join(blobs, `${item.blob}.txt`), "utf8");
+          } else parent = item;
+        }
+      }
+      Reflect.deleteProperty(value, "textBlobs");
+    } else if (line.includes('"blob"')) {
+      // Older writers used unqualified inline markers at any depth.
+      value = JSON.parse(line, (_key, item: unknown) => {
+        if (isTextRef(item)) return readFileSync(join(blobs, `${item.blob}.txt`), "utf8");
+        return item;
+      });
+    }
     if (value && typeof value === "object" && "jsonBlobs" in value) {
       const refs = value.jsonBlobs;
       if (!refs || typeof refs !== "object" || Array.isArray(refs)) return null;

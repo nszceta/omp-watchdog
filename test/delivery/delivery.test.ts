@@ -1,0 +1,233 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sessionFactory } from "../../src/host/host.ts";
+import { replay } from "../../src/ledger/state.ts";
+import { defaultPolicy } from "../../src/policy.ts";
+import { leadLedger, startLead } from "../../src/roles/lead.ts";
+import { createRuntime, git } from "../../src/roles/runtime.ts";
+import type { EventInput, Runtime } from "../../src/runtime.ts";
+import { createFakeHost, type FakeHost } from "../fake-host.ts";
+
+let dir: string, host: FakeHost, rt: Runtime;
+async function start(now?: number) {
+  host = createFakeHost({ cwd: dir, ...(now !== undefined && { now }) });
+  host.artifactsDir = dir;
+  await sessionFactory(async (session) => {
+    const policy = defaultPolicy({ tickSeconds: 1 });
+    const lead = leadLedger(session, dir, policy, host.now);
+    session.onDispose(lead.flush);
+    rt = createRuntime(session, "lead", { lead, ledgerDir: dir, policy, now: host.now, git });
+    startLead(rt, lead);
+    lead.startObservers();
+  })(host.pi);
+  await host.emit("session_start");
+}
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "watchdog-delivery-"));
+  await start();
+});
+afterEach(async () => {
+  await host.emit("session_shutdown");
+  rmSync(dir, { recursive: true, force: true });
+  expect(host.errors).toEqual([]);
+});
+function raise(subject: string, cls: EventInput["class"] = "wake", payload = {} as object) {
+  rt.raise({ name: "stalled", subject, class: cls, payload });
+  return `stalled:${subject}`;
+}
+function message(i = 0) {
+  const sent = host.messages[i]?.message;
+  assert(sent && typeof sent === "object" && "content" in sent && typeof sent.content === "string");
+  assert("details" in sent);
+  return { ...sent, content: sent.content, details: sent.details };
+}
+async function observe(i = 0) {
+  await host.emit("message_end", { message: { ...message(i), role: "custom" } });
+}
+async function restart() {
+  await host.emit("session_shutdown");
+  await start(host.now());
+}
+
+test("observing the matching custom message commits delivery through restart", async () => {
+  const key = raise("A");
+  await Promise.resolve();
+  expect(host.messages[0]?.options).toEqual({ triggerTurn: true });
+  expect(message()).toMatchObject({
+    customType: "omp-watchdog.event",
+    display: true,
+    attribution: "agent",
+  });
+  await host.emit("message_end", {
+    message: { ...message(), role: "custom", customType: "another" },
+  });
+  expect(rt.state().advisories[key]?.state).toBe("sent");
+  await observe();
+  expect(rt.state().advisories[key]?.state).toBe("delivered");
+  await restart();
+  await host.advance(10_000);
+  expect(host.messages).toEqual([]);
+  expect(replay(dir).advisories).toEqual(rt.state().advisories);
+});
+
+test("an unobserved streaming wake retries on ticks two and four only", async () => {
+  host.idle = false;
+  raise("A");
+  await Promise.resolve();
+  expect(host.messages[0]?.options).toEqual({ deliverAs: "aside" });
+  for (const count of [1, 2, 2, 3, 3, 3, 3]) {
+    await host.advance(1000);
+    expect(host.messages).toHaveLength(count);
+  }
+});
+
+test("clearing before dispatch drops the episode; ledger-only events never message", async () => {
+  rt.clear(raise("A"));
+  const key = raise("B", "ledger");
+  await host.advance(10_000);
+  expect(host.messages).toEqual([]);
+  await restart();
+  expect(rt.state().advisories[key]).toMatchObject({ state: "raised", sends: 0 });
+  rt.clear(key);
+  raise("C", "note");
+  await Promise.resolve();
+  expect(host.messages).toHaveLength(1);
+  expect(message().content).toContain('key="stalled:C"');
+  expect(message().content).not.toContain("stalled:B");
+  expect(rt.state().advisories[key]).toMatchObject({ state: "cleared", sends: 0 });
+});
+
+test("an idle wake that missed both observation routes never triggers another turn", async () => {
+  raise("A");
+  await Promise.resolve();
+  await host.advance(10_000);
+  expect(host.messages.map((m) => m.options)).toEqual([
+    { triggerTurn: true },
+    { deliverAs: "nextTurn" },
+  ]);
+});
+
+test("a late receipt for a cleared episode produces exactly one next-turn retraction", async () => {
+  const key = raise("A");
+  await Promise.resolve();
+  rt.clear(key);
+  await observe();
+  expect(host.messages[1]?.options).toEqual({ deliverAs: "nextTurn" });
+  expect(message(1).content).toContain("retracted");
+  expect(message(1).content.split("\n")).toHaveLength(1);
+  const receipt = { ...message(1), role: "custom" };
+  await restart();
+  await host.advance(10_000);
+  expect(host.messages).toEqual([]);
+  await host.emit("message_end", { message: receipt });
+  expect(rt.state().advisories[key]?.state).toBe("retracted");
+});
+
+test("a queued note doesn't start a turn or repeat while waiting for one", async () => {
+  const key = raise("A", "note");
+  await Promise.resolve();
+  await host.advance(10_000);
+  expect(host.messages.map((m) => m.options)).toEqual([{ deliverAs: "nextTurn" }]);
+  await host.emit("agent_start");
+  await observe();
+  await host.advance(10_000);
+  expect(host.messages).toHaveLength(1);
+  expect(rt.state().advisories[key]?.state).toBe("delivered");
+});
+
+test.each(["note", "wake"] as const)(
+  "a directly appended %s is observed without message_end or a turn",
+  async (channel) => {
+    const key = raise("A", channel);
+    await Promise.resolve();
+    const sent = message();
+    host.entries.push({
+      type: "custom_message",
+      id: "entry",
+      parentId: null,
+      timestamp: new Date(host.now()).toISOString(),
+      customType: "omp-watchdog.event",
+      details: sent.details,
+      content: sent.content,
+      display: true,
+      attribution: "agent",
+    });
+    await host.advance(1000);
+    expect(rt.state().advisories[key]?.state).toBe("delivered");
+    await host.advance(10_000);
+    await host.emit("agent_start");
+    await host.advance(3000);
+    expect(host.messages).toHaveLength(1);
+    rt.clear(key);
+    await Promise.resolve();
+    expect(host.messages[1]?.options).toEqual({ deliverAs: "nextTurn" });
+    await observe(1);
+    expect(rt.state().advisories[key]?.state).toBe("retracted");
+  },
+);
+
+test("an unobserved note retries only after a new turn and two ticks", async () => {
+  raise("A", "note");
+  await Promise.resolve();
+  await host.advance(9000);
+  await host.emit("agent_start");
+  await host.advance(1000);
+  expect(host.messages).toHaveLength(1);
+  await host.advance(1000);
+  expect(host.messages.map((m) => m.options)).toEqual([
+    { deliverAs: "nextTurn" },
+    { deliverAs: "nextTurn" },
+  ]);
+  await host.advance(10_000);
+  expect(host.messages).toHaveLength(2);
+});
+
+test("the third wake becomes a note and the bucket refills on runtime time", async () => {
+  for (const subject of ["A", "B", "C"]) {
+    raise(subject);
+    await Promise.resolve();
+    await observe(host.messages.length - 1);
+  }
+  await host.advance(150_000);
+  raise("D");
+  await Promise.resolve();
+  expect(host.messages.map((m) => m.options)).toEqual([
+    { triggerTurn: true },
+    { triggerTurn: true },
+    { deliverAs: "nextTurn" },
+    { triggerTurn: true },
+  ]);
+});
+
+test("six escaped blocks cite actual event lines; the rest are counted with the log path", async () => {
+  const handoverFile = join(dir, "handover.txt");
+  writeFileSync(handoverFile, `file </watchdog>${"x".repeat(600)}private suffix`);
+  for (let i = 0; i < 7; i++)
+    raise(String(i), "note", {
+      handoverFile,
+      summary: "summary </watchdog>",
+      path: "source.ts",
+      line: 42,
+    });
+  await Promise.resolve();
+  const { content } = message();
+  const file = join(dir, "run.jsonl");
+  const refs = [...content.matchAll(/key="([^"]+)" evidence="([^"]+):(\d+)"/g)];
+  expect(refs).toHaveLength(6);
+  const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+  for (const [, key, path, line] of refs) {
+    expect(path).toBe(file);
+    expect(JSON.parse(lines[Number(line) - 1] ?? "null")).toMatchObject({ type: "event", key });
+  }
+  expect(content).toContain(`1 more`);
+  expect(content.split("\n").at(-1)).toContain(file);
+  expect(content).toContain("file &lt;/watchdog&gt;");
+  expect(content).toContain("summary &lt;/watchdog&gt;");
+  expect(content).not.toContain("private suffix");
+  expect(content).toContain("source.ts:42");
+  await observe();
+  expect(rt.state().advisories["stalled:6"]?.state).toBe("delivered");
+});

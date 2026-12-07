@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, watch } from "node:fs";
 import { join } from "node:path";
+import { startDelivery } from "../delivery/advisories.ts";
 import { guarded, type Host, type TaskToolDetails } from "../host/host.ts";
 import { openLog, readFrom } from "../ledger/log.ts";
 import type { LedgerRecord, RunRecordInput } from "../ledger/records.ts";
@@ -150,6 +151,7 @@ export function leadLedger(
 
 export function startLead(rt: Runtime, lead: LeadLedger) {
   const { host } = rt;
+  startDelivery(rt);
   if (!rt.state().run.origin) {
     const forkedFrom = host.parentSession;
     rt.appendRun({

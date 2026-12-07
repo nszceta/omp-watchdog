@@ -44,6 +44,7 @@ export interface FakeHost {
   parentSession?: string;
   readonly errors: Array<{ message: string; details: unknown }>;
   readonly renderers: Map<string, Parameters<ExtensionAPI["registerMessageRenderer"]>[1]>;
+  readonly entries: ReturnType<FakeContext["sessionManager"]["getEntries"]>;
 
   /** Handlers registered with `pi.on`, by event name. */
   readonly handlers: Map<string, FakeHandler[]>;
@@ -154,8 +155,12 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     sessionManager: {
       getHeader: () => ({ parentSession: host.parentSession }),
       getSessionId: () => host.sessionFile ?? "fake-session",
+      getLeafEntry: () => host.entries.at(-1),
+      getEntry: (id: string) => host.entries.find((entry) => entry.id === id),
       getEntries: () =>
-        options.sessionInit ? [{ type: "session_init", ...options.sessionInit }] : [],
+        options.sessionInit
+          ? [{ type: "session_init", ...options.sessionInit }, ...host.entries]
+          : host.entries,
       getSessionFile: () => host.sessionFile,
       getArtifactsDir: () => host.artifactsDir,
     },
@@ -178,6 +183,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     artifactsDir: null,
     errors: [],
     renderers: new Map(),
+    entries: [],
     handlers: new Map(),
     busListeners: new Map(),
     messages: [],

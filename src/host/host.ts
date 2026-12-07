@@ -37,6 +37,11 @@ export interface Host
   readonly parentSession: string | undefined;
   readonly active: boolean;
   onDispose(fn: () => void): void;
+  customMessageEntries(
+    type: string,
+    since: number,
+    after?: string,
+  ): { leaf?: string; details: unknown[] };
   sessionInit(): { agent?: string; isolated?: boolean } | undefined;
   isIdle(): boolean;
   interval(fn: () => void, ms: number): () => void;
@@ -275,6 +280,24 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         },
         get parentSession() {
           return sm.getHeader()?.parentSession;
+        },
+        customMessageEntries(type, since, after) {
+          const leaf = sm.getLeafEntry();
+          const details: unknown[] = [];
+          for (
+            let entry = leaf;
+            entry && entry.id !== after;
+            entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined
+          ) {
+            if (Date.parse(entry.timestamp) < since) break;
+            if (
+              entry.type === "custom_message" &&
+              entry.customType === type &&
+              !entry.excludeFromContext
+            )
+              details.push(entry.details);
+          }
+          return { ...(leaf && { leaf: leaf.id }), details };
         },
         sessionInit: () => sm.getEntries().findLast((e) => e.type === "session_init"),
         isIdle: () => ctx.isIdle(),

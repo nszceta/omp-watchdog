@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
+import type { AsyncJobSnapshot } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import type {
   SubagentLifecyclePayload,
   SubagentProgressPayload,
@@ -39,6 +40,7 @@ export interface Host
   onDispose(fn: () => void): void;
   sessionInit(): { agent?: string; isolated?: boolean } | undefined;
   isIdle(): boolean;
+  asyncJobs(): AsyncJobSnapshot | null;
   interval(fn: () => void, ms: number): () => void;
   report(label: string, error: unknown): void;
 }
@@ -278,6 +280,7 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         },
         sessionInit: () => sm.getEntries().findLast((e) => e.type === "session_init"),
         isIdle: () => ctx.isIdle(),
+        asyncJobs: () => ctx.getAsyncJobSnapshot(),
         events: {
           on: (channel: string, fn: (data: never) => void) =>
             track(pi.events.on(channel, guarded(report, channel, fn) as (data: unknown) => void)),

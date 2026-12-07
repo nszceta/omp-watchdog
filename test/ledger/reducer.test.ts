@@ -253,3 +253,37 @@ test("a start frame arriving after its reporter's settle does not erase that set
   });
   expect(stopped.agents.A?.stop?.reason).toBe("completed");
 });
+
+test("a later boundary does not forget the digest on an older branch", () => {
+  const first = { ...env, type: "digest", compactionId: "left", via: "start" } as const;
+  const second = { ...first, compactionId: "right" };
+  const left = reduce(emptyState(), first);
+  expect(reduce(left, second).run).toMatchObject({
+    digest: second,
+    digestIds: { left: true, right: true },
+  });
+  expect(left.run.digestIds).toEqual({ left: true });
+});
+
+test("service replay keeps declaration, last probe and exit evidence until redeclaration", () => {
+  const row = { ...env, type: "service", name: "viewer" } as const;
+  const declared = reduce(emptyState(), {
+    ...row,
+    phase: "declared",
+    port: 8080,
+    host: "::1",
+    cwd: "/repo",
+  });
+  const probed = reduce(declared, { ...row, phase: "probe", reachable: true });
+  const exited = reduce(probed, { ...row, phase: "state", state: "failed", exitReason: "signal" });
+  expect(exited.services.viewer).toMatchObject({
+    port: 8080,
+    host: "::1",
+    cwd: "/repo",
+    reachable: true,
+    state: "failed",
+    exitReason: "signal",
+  });
+  const replacement = { ...row, phase: "declared", cwd: "/new" } as const;
+  expect(reduce(exited, replacement).services.viewer).toEqual(replacement);
+});

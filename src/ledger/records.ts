@@ -168,6 +168,8 @@ const runTypes = {
     cwd: opt(text),
     port: opt(num),
     reachable: opt(bool),
+    exitReason: opt(text),
+    host: opt(text),
   }),
   tip: shape({ worktree: text, ref: text, from: text, to: text }),
   memory: shape({

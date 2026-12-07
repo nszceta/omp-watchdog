@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { classifyStop, type StopFacts } from "../../src/ledger/stop-reason";
+import { classifyStop, type StopFacts } from "../../src/ledger/stop-reason.ts";
 
 const agent = { requests: 1, toolCalls: 1, budget: 10, maxRuntimeMs: 1000 };
 const facts: StopFacts = { settled: true, handover: false, aborted: false, runtimeMs: 100 };

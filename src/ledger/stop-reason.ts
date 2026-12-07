@@ -1,4 +1,4 @@
-import type { Fact } from "./records";
+import type { Fact } from "./records.ts";
 
 export type StopReason =
   | "handover"

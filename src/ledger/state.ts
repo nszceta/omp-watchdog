@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readFrom } from "./log";
-import { emptyState, type LedgerState, reduce } from "./reducer";
+import { readFrom } from "./log.ts";
+import { emptyState, type LedgerState, reduce } from "./reducer.ts";
 
 export function saveState(dir: string, state: LedgerState): void {
   mkdirSync(dir, { recursive: true });

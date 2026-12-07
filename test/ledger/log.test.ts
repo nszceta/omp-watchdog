@@ -9,9 +9,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openLog, readFrom } from "../../src/ledger/log";
-import { emptyState, reduce } from "../../src/ledger/reducer";
-import { loadState, replay, saveState } from "../../src/ledger/state";
+import { openLog, readFrom } from "../../src/ledger/log.ts";
+import { emptyState, reduce } from "../../src/ledger/reducer.ts";
+import { loadState, replay, saveState } from "../../src/ledger/state.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -44,12 +44,46 @@ test("a partial last line is returned exactly once after completion", () => {
   const offset = statSync(path).size;
   const second = { ...origin, v: 1, seq: 2, ts: 124 } as const;
   appendFileSync(path, JSON.stringify(second));
-  expect(readFrom(path, 0).nextOffset).toBe(offset);
+  expect(readFrom(path, 0)).toEqual({
+    records: [{ ...origin, v: 1, seq: 1, ts: clock() }],
+    nextOffset: offset,
+  });
   expect(readFrom(path, offset).records).toEqual([]);
   appendFileSync(path, "\n");
   const result = readFrom(path, offset);
   expect(result.records).toEqual([second]);
   expect(readFrom(path, result.nextOffset).records).toEqual([]);
+});
+
+test("writer restart discards only the torn tail and preserves a reader's cursor", () => {
+  const path = join(dir, "run.jsonl");
+  const first = openLog(path, clock).append(origin);
+  appendFileSync(path, '{"v":');
+  const { nextOffset } = readFrom(path, 0);
+  const second = openLog(path, clock).append({
+    type: "decision",
+    id: "D1",
+    text: "ready",
+    source: "lead",
+  });
+  expect(second.seq).toBe(2);
+  expect(readFrom(path, 0)).toEqual({ records: [first, second], nextOffset: statSync(path).size });
+  expect(readFrom(path, nextOffset).records).toEqual([second]);
+});
+
+test("a first append interrupted before its newline is replaced at sequence one", () => {
+  const path = join(dir, "run.jsonl");
+  writeFileSync(path, '{"v":1');
+  const first = openLog(path, clock).append(origin);
+  expect(first.seq).toBe(1);
+  expect(readFrom(path, 0)).toEqual({ records: [first], nextOffset: statSync(path).size });
+});
+
+test("writer restart leaves a malformed newline-terminated record untouched", () => {
+  const path = join(dir, "run.jsonl");
+  writeFileSync(path, "{bad json\n");
+  expect(() => openLog(path, clock)).toThrow(SyntaxError);
+  expect(readFileSync(path, "utf8")).toBe("{bad json\n");
 });
 
 test("a gap after a saved cursor reports the expected sequence and pins the offset", () => {

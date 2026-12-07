@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseRecord } from "../../src/ledger/records";
-import { emptyState, reduce } from "../../src/ledger/reducer";
+import { parseRecord } from "../../src/ledger/records.ts";
+import { emptyState, reduce } from "../../src/ledger/reducer.ts";
 
 const env = { v: 1, seq: 1, ts: 100 } as const;
 const event = {
@@ -22,6 +22,19 @@ const handover = {
   status: "complete",
   summary: "ready",
   claims: [],
+} as const;
+const session = {
+  ...env,
+  type: "session",
+  agent: "A",
+  kind: "sub",
+  name: "A",
+  agentDef: "worker",
+  depth: 1,
+  cwd: "/repo",
+  model: "test",
+  sessionFile: "A.jsonl",
+  branch: "topic",
 } as const;
 
 test("a raised episode keeps its original evidence while open and reopens after clear", () => {
@@ -63,8 +76,39 @@ test("only a delivered, cleared episode can be retracted", () => {
   ).toBe("retracted");
 });
 
+test("acknowledgement does not reopen a cleared or retracted episode", () => {
+  const sent = reduce(reduce(emptyState(), event), { ...eventState, state: "sent" });
+  const delivered = reduce(sent, { ...eventState, state: "delivered" });
+  const cleared = reduce(delivered, { ...eventState, state: "cleared" });
+  for (const ended of [cleared, reduce(cleared, { ...eventState, state: "retracted" })]) {
+    const acked = reduce(ended, { ...eventState, state: "acked", ts: 110 });
+    expect(acked.advisories[event.key]).toMatchObject({
+      state: ended.advisories[event.key]?.state,
+      ackedAt: 110,
+    });
+    expect(reduce(acked, { ...event, ts: 111, seq: 6 }).advisories[event.key]).toMatchObject({
+      state: "raised",
+      episode: 2,
+    });
+  }
+});
+
+test("late delivery of a sent, cleared episode allows exactly one retraction", () => {
+  const sent = reduce(reduce(emptyState(), event), { ...eventState, state: "sent", ts: 101 });
+  const cleared = reduce(sent, { ...eventState, state: "cleared", ts: 102 });
+  const late = reduce(cleared, { ...eventState, state: "delivered", ts: 103 });
+  expect(late.advisories[event.key]).toMatchObject({ state: "cleared", deliveredAt: 103 });
+  const retracted = reduce(late, { ...eventState, state: "retracted" });
+  expect(
+    reduce(retracted, { ...eventState, state: "delivered", ts: 104 }).advisories[event.key],
+  ).toMatchObject({ state: "retracted", deliveredAt: 103 });
+});
+
 test("only movement of the hand-over branch before acknowledgement makes it stale", () => {
-  const base = reduce(emptyState(), { ...handover, claims: [] });
+  const base = reduce(reduce(emptyState(), { ...session, worktree: "/repo" }), {
+    ...handover,
+    claims: [],
+  });
   const tip = {
     ...env,
     type: "tip",
@@ -74,9 +118,37 @@ test("only movement of the hand-over branch before acknowledgement makes it stal
     to: "b",
   } as const;
   expect(reduce(base, { ...tip, ref: "refs/heads/other" }).agents.A?.handover?.stale).toBe(false);
+  expect(reduce(base, { ...tip, from: "old", to: handover.sha }).agents.A?.handover?.stale).toBe(
+    false,
+  );
   expect(reduce(base, tip).agents.A?.handover?.stale).toBe(true);
   const acked = reduce(reduce(base, event), { ...eventState, state: "acked" });
   expect(reduce(acked, tip).agents.A?.handover?.stale).toBe(false);
+});
+
+test("a tip updates only the same branch in its known worktree", () => {
+  let state = emptyState();
+  for (const record of [
+    { ...session, agent: "A", worktree: "/one" },
+    { ...session, agent: "B", worktree: "/two" },
+    { ...session, agent: "C" },
+  ]) {
+    state = reduce(reduce(state, record), { ...handover, agent: record.agent, claims: [] });
+  }
+  state = reduce(state, {
+    ...env,
+    type: "tip",
+    worktree: "/two",
+    ref: "topic",
+    from: "a",
+    to: "b",
+  });
+  expect(state.agents.B?.tip).toBe("b");
+  expect(state.agents.B?.handover?.stale).toBe(true);
+  for (const id of ["A", "C"]) {
+    expect(state.agents[id]?.tip).toBeUndefined();
+    expect(state.agents[id]?.handover?.stale).toBe(false);
+  }
 });
 
 test("lifecycle start resets typed stop evidence; a late settle refines a terminal frame", () => {

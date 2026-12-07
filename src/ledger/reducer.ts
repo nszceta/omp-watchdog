@@ -1,7 +1,7 @@
-import { defaultPolicy, type RunPolicy } from "../policy";
-import type { Torn } from "./log";
-import type { AgentRecord, Fact, LedgerRecord } from "./records";
-import { classifyStop, type StopReason } from "./stop-reason";
+import { defaultPolicy, type RunPolicy } from "../policy.ts";
+import type { Torn } from "./log.ts";
+import type { AgentRecord, Fact, LedgerRecord } from "./records.ts";
+import { classifyStop, type StopReason } from "./stop-reason.ts";
 
 type ById<T> = Record<string, T>;
 type AgentFrame = Extract<LedgerRecord, { agentId: string }>;
@@ -38,13 +38,15 @@ export interface AgentState {
   issue?: string;
   resumes: number;
   reported: boolean;
-  session?: Fact<"session">;
-  attempt: Attempt;
-  writes?: ById<Fact<"write">>;
-  activeExecs?: ById<Fact<"exec">>;
-  observations?: ById<Fact<"observed">>;
-  lastResume?: Fact<"resume">;
-  handoverSeen?: Fact<"handover_seen">;
+
+  // Additional evidence read by detectors:
+  session?: Fact<"session">; // Latest session metadata only.
+  attempt: Attempt; // Latest fact of each kind since the last start.
+  writes?: ById<Fact<"write">>; // Latest write per distinct path in the run.
+  activeExecs?: ById<Fact<"exec">>; // Unmatched starts; dropped on end or restart.
+  observations?: ById<Fact<"observed">>; // Latest observation per distinct invariant name.
+  lastResume?: Fact<"resume">; // Latest resume disposition only.
+  handoverSeen?: Fact<"handover_seen">; // Latest handover reported by the Kata bridge.
 }
 export interface Advisory extends Fact<"event"> {
   state: "raised" | Fact<"event_state">["state"];
@@ -300,7 +302,7 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
       let agents = state.agents;
       const branch = record.ref.replace(/^refs\/heads\//, "");
       for (const a of Object.values(agents)) {
-        if (a.worktree !== undefined && a.worktree !== record.worktree) continue;
+        if (a.worktree !== record.worktree) continue;
         const matches = a.branch?.replace(/^refs\/heads\//, "") === branch;
         const handoverBranch = a.attempt.handover?.branch ?? a.branch;
         const acked = own(state.advisories, `handover:${a.id}`)?.ackedAt;
@@ -310,6 +312,7 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
           record.ts >= a.handover.at &&
           handoverBranch?.replace(/^refs\/heads\//, "") === branch &&
           record.from !== record.to &&
+          record.to !== a.handover.sha &&
           (acked === undefined || acked < a.handover.at);
         if (matches || stale) {
           if (agents === state.agents) agents = { ...agents };
@@ -371,13 +374,17 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
           advisory.sentAt = record.ts;
           break;
         case "delivered":
-          if (prev.state !== "sent" && prev.state !== "raised") return state;
+          if (prev.state === "cleared") {
+            if (prev.sentAt === undefined || prev.deliveredAt !== undefined) return state;
+            advisory.state = "cleared";
+          } else if (prev.state !== "sent" && prev.state !== "raised") return state;
           advisory.deliveredAt = record.ts;
           break;
         case "retracted":
           if (prev.state !== "cleared" || prev.deliveredAt === undefined) return state;
           break;
         case "acked":
+          if (prev.state === "cleared" || prev.state === "retracted") advisory.state = prev.state;
           advisory.ackedAt = record.ts;
           break;
         case "cleared":

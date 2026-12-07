@@ -1,4 +1,4 @@
-import type { RunPolicy } from "../policy";
+import type { RunPolicy } from "../policy.ts";
 
 // A single description of the wire fields drives both the discriminated union and
 // the reader. Optional fields are absent, not present with an undefined value.

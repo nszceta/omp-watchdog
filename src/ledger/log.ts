@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -19,7 +20,7 @@ import {
   type LedgerRecord,
   parseRecord,
   type RunRecordInput,
-} from "./records";
+} from "./records.ts";
 
 const MAX_LINE = 4096; // Including the newline; byte offsets are never JS string indices.
 export interface Torn {
@@ -38,9 +39,9 @@ function location(path: string) {
     basename(parent) === "agents" ? decodeURIComponent(basename(path, ".jsonl")) : undefined;
   return { agent, blobs: join(agent === undefined ? parent : dirname(parent), "blobs") };
 }
-function openReader(path: string) {
+function openReader(path: string, flags: "r" | "r+" = "r") {
   try {
-    return openSync(path, "r");
+    return openSync(path, flags);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -113,14 +114,36 @@ function pack(record: LedgerRecord, blobs: string): string {
   return `${line}\n`;
 }
 
+// Only the writer repairs the log. Readers never consume bytes past the last newline.
+function repairTail(fd: number): number {
+  const size = fstatSync(fd).size;
+  if (size === 0) return 0;
+  const buf = Buffer.allocUnsafe(Math.min(MAX_LINE, size));
+  let end = size;
+  while (end > 0) {
+    const count = Math.min(buf.length, end);
+    const start = end - count;
+    if (readSync(fd, buf, 0, count, start) !== count)
+      throw new Error("Short read repairing log tail");
+    const newline = buf.subarray(0, count).lastIndexOf(10);
+    if (newline >= 0) {
+      end = start + newline + 1;
+      break;
+    }
+    end = start;
+  }
+  if (end !== size) ftruncateSync(fd, end);
+  return end;
+}
+
 export function openLog(path: string, clock: () => number) {
   const { agent, blobs } = location(path);
   mkdirSync(dirname(path), { recursive: true });
-  const fd = openReader(path);
+  const fd = openReader(path, "r+");
   let seq = 0;
   if (fd !== null) {
     try {
-      seq = precedingSeq(fd, fstatSync(fd).size);
+      seq = precedingSeq(fd, repairTail(fd));
     } finally {
       closeSync(fd);
     }

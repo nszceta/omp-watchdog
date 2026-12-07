@@ -253,3 +253,19 @@ test("a start frame arriving after its reporter's settle does not erase that set
   });
   expect(stopped.agents.A?.stop?.reason).toBe("completed");
 });
+
+test("service replay keeps declaration, last probe and exit evidence until redeclaration", () => {
+  const row = { ...env, type: "service", name: "viewer" } as const;
+  const declared = reduce(emptyState(), { ...row, phase: "declared", port: 8080, cwd: "/repo" });
+  const probed = reduce(declared, { ...row, phase: "probe", reachable: true });
+  const exited = reduce(probed, { ...row, phase: "state", state: "failed", exitReason: "signal" });
+  expect(exited.services.viewer).toMatchObject({
+    port: 8080,
+    cwd: "/repo",
+    reachable: true,
+    state: "failed",
+    exitReason: "signal",
+  });
+  const replacement = { ...row, phase: "declared", cwd: "/new" } as const;
+  expect(reduce(exited, replacement).services.viewer).toEqual(replacement);
+});

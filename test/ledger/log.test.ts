@@ -112,6 +112,37 @@ test("oversize agent records store content-addressed UTF-8 text under the root l
   ]);
 });
 
+test("oversize arrays round-trip without changing the input, and a damaged blob pins the cursor", () => {
+  const path = join(dir, "agents", "A.jsonl");
+  const writer = openLog(path, clock);
+  writer.append(checkpoint);
+  const offset = statSync(path).size;
+  const paths = Array.from({ length: 1200 }, (_, index) => `p${index}`);
+  const claims = [{ kind: "tested" as const, subject: "sources", paths }];
+  const fact = { ...checkpoint, claims };
+  const original = JSON.stringify(fact);
+  writer.append(fact);
+  expect(JSON.stringify(fact)).toBe(original);
+  const size = statSync(path).size;
+  expect(size - offset).toBeLessThanOrEqual(4096);
+  const line = JSON.parse(readFileSync(path).subarray(offset).toString());
+  const blob = join(dir, "blobs", `${line.jsonBlobs.claims}.json`);
+  expect(JSON.parse(readFileSync(blob, "utf8"))).toEqual(claims);
+  expect(readFrom(path, offset)).toEqual({
+    records: [{ ...fact, v: 1, seq: 2, ts: 123, agent: "A" }],
+    nextOffset: size,
+  });
+  for (const damage of ["corrupt", "missing"]) {
+    if (damage === "corrupt") writeFileSync(blob, "[]");
+    else rmSync(blob);
+    expect(readFrom(path, offset)).toEqual({
+      records: [],
+      nextOffset: offset,
+      torn: { expected: 2, message: "Invalid record" },
+    });
+  }
+});
+
 test("incremental processing across a snapshot matches replay of both files", () => {
   const agent = "agents/A.jsonl",
     run = "run.jsonl";

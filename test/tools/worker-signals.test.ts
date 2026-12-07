@@ -69,10 +69,17 @@ test("worker tools report progress and observed git facts without changing anoth
     ]);
     expect(lead.messages).toEqual([]);
     const report = {
-      status: "partial",
+      status: "partial" as const,
       sha: "HEAD~1",
       summary: "count: 3",
-      claims,
+      claims: Array.from({ length: 40 }, (_, i) => ({
+        kind: "verified" as const,
+        subject: `measurement ${i}`,
+        value: i,
+        unit: "items",
+        paths: [`src/item-${i}.ts`],
+        evidence: { path: "measurements.txt", line: i + 1, command: "bun test" },
+      })),
       handoverFile: "report.txt",
     };
     const before = readFileSync(file);
@@ -84,10 +91,53 @@ test("worker tools report progress and observed git facts without changing anoth
     await lead.advance(15000);
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
     const payload = { ...report, sha, tip, branch: "topic", dirty: true };
-    expect(readFrom(file, 0).records.at(-1)).toMatchObject({ type: "handover", ...payload });
+    const fact = readFrom(file, 0).records.at(-1);
+    expect(fact).toEqual({
+      type: "handover",
+      agent: "Child",
+      seq: expect.any(Number),
+      ts: expect.any(Number),
+      v: 1,
+      ...payload,
+    });
     expect(
       readFrom(run, 0).records.filter((r) => r.type === "event" && r.name === "handover"),
-    ).toMatchObject([{ class: "wake", payload: { ...payload, agentId: "Child" } }]);
+    ).toEqual([
+      {
+        type: "event",
+        key: "handover:Child",
+        name: "handover",
+        v: 1,
+        ts: expect.any(Number),
+        seq: expect.any(Number),
+        class: "wake",
+        payload: { ...payload, agentId: "Child", factSeq: fact?.seq },
+      },
+    ]);
+    expect(lead.messages).toHaveLength(1);
+    expect(lead.messages).toMatchObject([
+      {
+        options: { triggerTurn: true },
+        message: {
+          details: {
+            events: [
+              { key: "handover:Child", retraction: false, payload: { claims: report.claims } },
+            ],
+          },
+        },
+      },
+    ]);
+    await call("watchdog_checkpoint", { summary: "next task" });
+    await worker.emit("agent_end");
+    expect(readFrom(file, 0).records.slice(-2)).toMatchObject([
+      { type: "checkpoint", summary: "next task" },
+      { type: "settled" },
+    ]);
+    git("checkout", "--detach", "-q", "HEAD");
+    await call("watchdog_handover", { ...report, sha: "HEAD" });
+    const detached = readFrom(file, 0).records.at(-1);
+    expect(detached).toMatchObject({ type: "handover", sha: tip, tip });
+    expect(detached).not.toHaveProperty("branch");
   } finally {
     for (const host of [lead, worker]) await host.emit("session_shutdown");
     rmSync(root, { recursive: true, force: true });

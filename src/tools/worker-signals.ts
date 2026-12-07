@@ -76,13 +76,14 @@ export async function registerWorkerSignals(rt: Runtime) {
       if (branch.code || head.code || status.code)
         return result("Cannot read the worktree branch, tip or status.", true);
       const sha = resolved.stdout.trim(),
-        tip = head.stdout.trim();
+        tip = head.stdout.trim(),
+        branchName = branch.stdout.trim();
       rt.appendAgent({
         ...input,
         type: "handover",
         sha,
         tip,
-        branch: branch.stdout.trim(),
+        ...(branchName !== "HEAD" && { branch: branchName }),
         dirty: status.stdout !== "",
       });
       return result(

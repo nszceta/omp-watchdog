@@ -98,7 +98,7 @@ const agentTypes = {
   handover: shape({
     status: one("complete", "partial", "blocked"),
     sha: text,
-    branch: text,
+    branch: opt(text),
     dirty: bool,
     summary: text,
     handoverFile: opt(text),

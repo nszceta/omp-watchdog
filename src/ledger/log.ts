@@ -72,46 +72,73 @@ function precedingSeq(fd: number, offset: number): number {
   return value.seq;
 }
 
-function pack(record: LedgerRecord, blobs: string): string {
-  let line = JSON.stringify(record);
-  if (Buffer.byteLength(line) + 1 <= MAX_LINE) return `${line}\n`;
-  // Work on a JSON copy only on the overflow path; never modify the caller's payload.
-  const wire: Record<string, unknown> = JSON.parse(line);
-  while (Buffer.byteLength(line) + 1 > MAX_LINE) {
-    let longest = 0;
-    let candidate: { parent: Record<string, unknown>; key: string; text: string } | undefined;
-    function visit(parent: Record<string, unknown>) {
-      for (const [key, value] of Object.entries(parent)) {
-        if (typeof value === "string") {
-          const size = Buffer.byteLength(JSON.stringify(value));
-          if (size > longest) {
-            longest = size;
-            candidate = { parent, key, text: value };
-          }
-        } else if (
-          value &&
-          typeof value === "object" &&
-          !("blob" in value && Object.keys(value).length === 1)
-        )
-          visit(value as Record<string, unknown>);
-      }
-    }
-    visit(wire);
-    if (!candidate || longest <= 75)
-      throw new Error("Record cannot fit in 4 KiB by externalizing strings");
-    const hash = createHash("sha256").update(candidate.text).digest("hex");
+function storeBlob(blobs: string, content: string, extension: "txt" | "json") {
+  const hash = createHash("sha256").update(content).digest("hex");
+  const path = join(blobs, `${hash}.${extension}`);
+  if (!existsSync(path)) {
     mkdirSync(blobs, { recursive: true });
-    const path = join(blobs, `${hash}.txt`);
-    if (!existsSync(path)) {
-      // Distinct writers may externalize the same text at the same time.
-      const temp = join(blobs, `.${randomUUID()}.tmp`);
-      writeFileSync(temp, candidate.text);
-      renameSync(temp, path);
-    }
-    candidate.parent[candidate.key] = { blob: hash };
-    line = JSON.stringify(wire);
+    const temp = join(blobs, `.${randomUUID()}.tmp`);
+    writeFileSync(temp, content);
+    renameSync(temp, path);
   }
-  return `${line}\n`;
+  return hash;
+}
+
+function pack(record: LedgerRecord, blobs: string): string {
+  const line = JSON.stringify(record);
+  let bytes = Buffer.byteLength(line) + 1;
+  if (bytes <= MAX_LINE) return `${line}\n`;
+  // Only the overflow path needs a writable copy. Prefer the legacy text format
+  // when it suffices; don't write a forest of small blobs for one large array.
+  const wire: Record<string, unknown> = JSON.parse(line);
+  type Candidate = { parent: Record<string, unknown>; key: string; content: string; saved: number };
+  const strings: Candidate[] = [];
+  let textSavings = 0;
+  function visit(parent: Record<string, unknown>) {
+    for (const [key, value] of Object.entries(parent)) {
+      if (parent === wire && (key === "type" || (key === "agent" && isAgentType(record.type))))
+        continue;
+      if (typeof value === "string") {
+        const saved = Buffer.byteLength(JSON.stringify(value)) - 75; // {"blob":"<64 hex>"}
+        if (saved > 0) {
+          strings.push({ parent, key, content: value, saved });
+          textSavings += saved;
+        }
+      } else if (value && typeof value === "object") visit(value as Record<string, unknown>);
+    }
+  }
+  visit(wire);
+  const spillContainers = bytes - textSavings > MAX_LINE;
+  if (spillContainers) {
+    // The largest container is necessarily a top-level field. Spill original
+    // JSON, not a partially text-packed value that needs recursive blob reads.
+    const containers: Omit<Candidate, "parent">[] = [];
+    for (const [key, value] of Object.entries(wire)) {
+      if (!value || typeof value !== "object") continue;
+      const content = JSON.stringify(value);
+      const saved = Buffer.byteLength(content) - 66; // Value becomes a quoted SHA-256.
+      if (saved > 0) containers.push({ key, content, saved });
+    }
+    // Keep the field-to-hash map on the envelope, not inside caller data: an
+    // arbitrary event payload may contain objects that look just like markers.
+    const refs: Record<string, string> = {};
+    wire.jsonBlobs = refs;
+    bytes += ',"jsonBlobs":{}'.length;
+    for (const { key, content, saved } of containers.sort((a, b) => b.saved - a.saved)) {
+      refs[key] = storeBlob(blobs, content, "json");
+      delete wire[key];
+      bytes -= saved;
+      if (bytes <= MAX_LINE) return `${JSON.stringify(wire)}\n`;
+    }
+  }
+  for (const { parent, key, content, saved } of strings.sort((a, b) => b.saved - a.saved)) {
+    // If all containers were externalized only top-level strings remain inline.
+    if (spillContainers && parent !== wire) continue;
+    parent[key] = { blob: storeBlob(blobs, content, "txt") };
+    bytes -= saved;
+    if (bytes <= MAX_LINE) break;
+  }
+  return `${JSON.stringify(wire)}\n`;
 }
 
 // Only the writer repairs the log. Readers never consume bytes past the last newline.
@@ -166,7 +193,7 @@ export function openLog(path: string, clock: () => number) {
 }
 
 function unpack(line: string, blobs: string): LedgerRecord | null {
-  if (!line.includes('"blob"')) return parseRecord(line);
+  if (!line.includes('"blob"') && !line.includes('"jsonBlobs"')) return parseRecord(line);
   let value: unknown;
   try {
     value = JSON.parse(line, (_key, item: unknown) => {
@@ -181,8 +208,26 @@ function unpack(line: string, blobs: string): LedgerRecord | null {
         return readFileSync(join(blobs, `${item.blob}.txt`), "utf8");
       return item;
     });
+    if (value && typeof value === "object" && "jsonBlobs" in value) {
+      const refs = value.jsonBlobs;
+      if (!refs || typeof refs !== "object" || Array.isArray(refs)) return null;
+      for (const [key, hash] of Object.entries(refs)) {
+        if (Object.hasOwn(value, key) || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash))
+          return null;
+        const body = readFileSync(join(blobs, `${hash}.json`));
+        if (createHash("sha256").update(body).digest("hex") !== hash) return null;
+        Object.defineProperty(value, key, {
+          value: JSON.parse(body.toString("utf8")),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      Reflect.deleteProperty(value, "jsonBlobs");
+    }
   } catch (error) {
-    if (error instanceof SyntaxError) return null;
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT")
+      return null;
     throw error;
   }
   return isLedgerRecord(value) ? value : null;

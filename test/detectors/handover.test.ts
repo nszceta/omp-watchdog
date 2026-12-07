@@ -56,7 +56,7 @@ test("each signal has its own episode; acknowledgement and renewed activity clea
     await start();
     for (let i = 0; i < 2; i++) {
       log.append({ type: "checkpoint", summary: "progress" });
-      log.append({ ...handover, claims: [] });
+      log.append({ ...handover, sha: `revision-${i}`, summary: `summary ${i}`, claims: [] });
     }
     await host.advance(15000);
     expect(events().map((r) => [r.name, r.class])).toEqual([
@@ -66,16 +66,34 @@ test("each signal has its own episode; acknowledgement and renewed activity clea
       ["handover", "wake"],
     ]);
     expect(clears()).toHaveLength(1);
+    const wake = (sha: string, summary: string) => ({
+      options: { triggerTurn: true },
+      message: {
+        details: {
+          events: [{ key: "handover:Worker", retraction: false, payload: { sha, summary } }],
+        },
+      },
+    });
+    expect(host.messages).toMatchObject([wake("revision-1", "summary 1")]);
+    await host.emit("message_end", {
+      message: { ...(host.messages[0]?.message as object), role: "custom" },
+    });
+    log.append({ ...handover, claims: [] });
+    await host.advance(15000);
+    expect(host.messages).toMatchObject([wake("revision-1", "summary 1"), wake("abc", "done")]);
+    await host.emit("message_end", {
+      message: { ...(host.messages[1]?.message as object), role: "custom" },
+    });
     acknowledge();
     await host.advance(15000);
-    expect(clears()).toHaveLength(2);
+    expect(clears()).toHaveLength(3);
     log.append({ ...handover, claims: [] });
     log.append(settled);
     await host.advance(1);
     log.append({ type: "request", n: 2, toolCalls: 1, stopReason: "toolUse" });
     openLog(join(dir, "agents/NoSignal.jsonl"), host.now).append(settled);
     await host.advance(15000);
-    expect(clears()).toHaveLength(3);
+    expect(clears()).toHaveLength(4);
     expect(events().find((r) => r.key === "agent_stopped:NoSignal")).toMatchObject({
       payload: { reason: "completed" },
     });

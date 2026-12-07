@@ -212,7 +212,8 @@ function updateAgent(state: LedgerState, record: AgentRecord | AgentFrame): Ledg
     }
     case "handover":
       attempt.handover = record;
-      agent.branch = record.branch;
+      if (record.branch === undefined) delete agent.branch;
+      else agent.branch = record.branch;
       agent.handover = { at: record.ts, sha: record.sha, status: record.status, stale: false };
       break;
     case "resume":
@@ -306,7 +307,7 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
       for (const a of Object.values(agents)) {
         if (a.worktree !== record.worktree) continue;
         const matches = a.branch?.replace(/^refs\/heads\//, "") === branch;
-        const handoverBranch = a.attempt.handover?.branch ?? a.branch;
+        const handoverBranch = a.attempt.handover ? a.attempt.handover.branch : a.branch;
         const acked = own(state.advisories, `handover:${a.id}`)?.ackedAt;
         const stale =
           a.handover &&

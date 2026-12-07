@@ -3,6 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 export type FakeAgent = ExtensionContext["agent"];
 export type FakeHandler = (event: { type: string }, ctx: ExtensionContext) => unknown;
 export type FakeBusListener = (data: unknown) => void;
+export type FakeTool = Parameters<ExtensionAPI["registerTool"]>[0];
+export type FakeCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
 
 export interface FakeTimer {
   readonly kind: "interval" | "timeout";
@@ -45,9 +47,9 @@ export interface FakeHost {
   /** Calls to `pi.sendUserMessage`. */
   readonly userMessages: Array<{ content: unknown; options: unknown }>;
   /** Definitions passed to `pi.registerTool`. */
-  readonly tools: Array<{ name: string }>;
+  readonly tools: FakeTool[];
   /** Options passed to `pi.registerCommand`, by command name. */
-  readonly commands: Map<string, { handler: (args: string, ctx: never) => unknown }>;
+  readonly commands: Map<string, FakeCommand>;
   /** Calls to `pi.setActiveTools`. */
   readonly activeTools: string[][];
   /** Timers that have not been cleared; a fired timeout is removed. */
@@ -112,10 +114,10 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     async sendUserMessage(content: unknown, messageOptions?: unknown) {
       host.userMessages.push({ content, options: messageOptions });
     },
-    registerTool(tool: { name: string }) {
+    registerTool(tool: FakeTool) {
       host.tools.push(tool);
     },
-    registerCommand(name: string, command: { handler: (args: string, ctx: never) => unknown }) {
+    registerCommand(name: string, command: FakeCommand) {
       host.commands.set(name, command);
     },
     async setActiveTools(toolNames: string[]) {

@@ -220,6 +220,7 @@ const runTypes = {
   event_state: shape({
     key: text,
     state: one("sent", "delivered", "cleared", "retracted", "acked"),
+    channel: opt(one("wake", "note")),
   }),
 };
 

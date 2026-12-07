@@ -39,6 +39,13 @@ export interface Host
   readonly parentSession: string | undefined;
   readonly active: boolean;
   onDispose(fn: () => void): void;
+  sessionLeafId(): string | undefined;
+  customMessageEntries(
+    type: string,
+    since: number,
+    from: string,
+    after?: string,
+  ): { next?: string; details: unknown[] };
   sessionInit(): { agent?: string; isolated?: boolean } | undefined;
   isIdle(): boolean;
   asyncJobs(): AsyncJobSnapshot | null;
@@ -366,6 +373,26 @@ export function sessionFactory<T>(
         },
         get parentSession() {
           return sm.getHeader()?.parentSession;
+        },
+        sessionLeafId: () => sm.getLeafEntry()?.id,
+        customMessageEntries(type, since, from, after) {
+          const details: unknown[] = [];
+          // A deferred message keeps its creation time, not its position in the journal.
+          // Page even the initial walk, where a restarted lead has no receipt cursor.
+          let id: string | null = from;
+          for (let n = 0; id && id !== after && n < 256; n++) {
+            const entry = sm.getEntry(id);
+            if (!entry) return { details };
+            id = entry.parentId;
+            if (
+              entry.type === "custom_message" &&
+              entry.customType === type &&
+              Date.parse(entry.timestamp) >= since &&
+              !entry.excludeFromContext
+            )
+              details.push(entry.details);
+          }
+          return { ...(id && id !== after && { next: id }), details };
         },
         sessionInit: () => sm.getEntries().findLast((e) => e.type === "session_init"),
         isIdle: () => ctx.isIdle(),

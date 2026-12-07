@@ -16,13 +16,16 @@ export const services: Detector = {
       if (toolName !== "bash" || typeof input.name !== "string") return;
       const name = input.name.trim();
       if (!name) return;
-      const port = object(input.ready) && input.ready.port;
+      const ready = object(input.ready) ? input.ready : undefined;
+      const port = ready?.port;
+      const host = typeof ready?.host === "string" ? ready.host.trim() : undefined;
       rt.appendRun({
         type: "service",
         phase: "declared",
         name,
         cwd: rt.cwd,
         ...(typeof port === "number" && Number.isFinite(port) && port !== 0 && { port }),
+        ...(host && { host }),
       });
     });
     rt.host.on("message_end", ({ message }) => {
@@ -53,28 +56,34 @@ export const services: Detector = {
 
     let active = true;
     const sockets = new Set<Socket>();
+    async function connect(port: number, host: string) {
+      const socket = new Socket();
+      sockets.add(socket);
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      try {
+        socket.once("connect", () => resolve(true));
+        socket.once("error", () => resolve(false));
+        socket.once("close", () => resolve(false));
+        socket.setTimeout(1000, () => resolve(false));
+        socket.connect(port, host);
+        return await promise;
+      } finally {
+        sockets.delete(socket);
+        socket.destroy();
+      }
+    }
     async function probe(service: Fact<"service">) {
       const { name, port, cwd, state } = service;
       if (state === "exited" || state === "failed") return;
       let portUp = true;
       if (port !== undefined) {
         portUp = Number.isInteger(port) && port > 0 && port <= 65535;
-        if (portUp) {
-          const socket = new Socket();
-          sockets.add(socket);
-          const { promise, resolve } = Promise.withResolvers<boolean>();
-          try {
-            socket.once("connect", () => resolve(true));
-            socket.once("error", () => resolve(false));
-            socket.once("close", () => resolve(false));
-            socket.setTimeout(1000, () => resolve(false));
-            socket.connect(port, "localhost");
-            portUp = await promise;
-          } finally {
-            sockets.delete(socket);
-            socket.destroy();
-          }
-        }
+        if (portUp)
+          portUp = service.host
+            ? await connect(port, service.host)
+            : (await Promise.all([connect(port, "127.0.0.1"), connect(port, "::1")])).includes(
+                true,
+              );
       }
       // A completion or a fresh declaration can supersede this connection in flight.
       if (!active || !rt.host.active || rt.state().services[name] !== service) return;

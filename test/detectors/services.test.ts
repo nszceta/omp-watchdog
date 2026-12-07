@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWatchdog } from "../../src/index.ts";
 import { readFrom } from "../../src/ledger/log.ts";
@@ -25,9 +25,9 @@ async function stop() {
   await host.emit("session_shutdown");
   expect(host.errors).toEqual([]);
 }
-async function listen(port = 0) {
+async function listen(port = 0, address = "127.0.0.1") {
   const { promise, resolve } = Promise.withResolvers<void>();
-  listener.listen(port, "127.0.0.1", resolve);
+  listener.listen(port, address, resolve);
   await promise;
   return (listener.address() as AddressInfo).port;
 }
@@ -36,11 +36,11 @@ async function close() {
   listener.close((error) => (error ? reject(error) : resolve()));
   await promise;
 }
-function declare(name: string, port: number) {
+function declare(name: string, port: number, address?: string) {
   return host.emit("tool_call", {
     toolName: "bash",
     toolCallId: name,
-    input: { name, ready: { port }, command: secret },
+    input: { name, ready: { port, host: address }, command: secret },
   });
 }
 async function waitForProbe(count: number) {
@@ -148,6 +148,37 @@ test("disposing a resumed lead cancels its pending probe", async () => {
   await host.advance(60000);
   expect(records().filter((r) => r.type === "service" && r.phase === "probe")).toMatchObject([
     { reachable: true },
+    { reachable: true },
+  ]);
+});
+
+const ipv6Loopback = Object.values(networkInterfaces()).some((addresses) =>
+  addresses?.some(({ address }) => address === "::1"),
+);
+test.skipIf(!ipv6Loopback)(
+  `an IPv6-only listener is reachable${ipv6Loopback ? "" : " (no ::1 loopback interface available)"}`,
+  async () => {
+    await declare("ipv6", await listen(0, "::1"));
+    await host.advance(60000);
+    expect(records().filter((r) => r.type === "service" && r.phase === "probe")).toMatchObject([
+      { name: "ipv6", reachable: true },
+    ]);
+    expect(wakes()).toHaveLength(0);
+  },
+);
+
+test("a resumed service probes only its declared readiness host", async () => {
+  const port = await listen();
+  await declare("custom", port, "127.0.0.2");
+  await stop();
+  await start();
+  await waitForProbe(1);
+  expect(wakes()).toMatchObject([{ key: "service_unreachable:custom" }]);
+  await close();
+  await listen(port, "127.0.0.2");
+  await host.advance(60000);
+  expect(records().filter((r) => r.type === "service" && r.phase === "probe")).toMatchObject([
+    { reachable: false },
     { reachable: true },
   ]);
 });

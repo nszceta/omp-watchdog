@@ -47,11 +47,25 @@ const string = { type: "string", minLength: 1 };
 function object(properties: Record<string, object>, ...required: string[]) {
   return { type: "object", properties, required, additionalProperties: false };
 }
+function brief(text: string) {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= 120 ? line : `${line.slice(0, 119)}…`;
+}
 registerStatusSection("agents", (s) =>
-  Object.values(s.agents).map(
-    (a) =>
-      `${a.id}: ${a.state}${a.stop ? ` (${a.stop.reason})` : ""}, requests ${a.requests}/${a.budget ?? "?"}, branch ${a.branch ?? "?"} @ ${a.tip ?? "?"}`,
-  ),
+  Object.values(s.agents).map((a) => {
+    let line = `${a.id}: ${a.state}${a.stop ? ` (${a.stop.reason})` : ""}, requests ${a.requests}/${a.budget ?? "?"}, branch ${a.branch ?? "?"} @ ${a.tip ?? "?"}`;
+    if (a.checkpoint) {
+      const fact = a.attempt.checkpoint;
+      line += `, checkpoint ${a.checkpoint.sha ?? "without commit"}${fact ? `: ${brief(fact.summary)}` : ""}`;
+    }
+    if (a.handover) {
+      const fact = a.attempt.handover;
+      const acked = (s.advisories[`handover:${a.id}`]?.ackedAt ?? -Infinity) >= a.handover.at;
+      line += `, hand-over ${a.handover.status} ${a.handover.sha}${a.handover.stale ? " stale" : ""}${acked ? " acknowledged" : ""}${fact ? `: ${brief(fact.summary)}` : ""}`;
+    }
+    const file = a.attempt.handover?.handoverFile ?? a.checkpoint?.handoverFile;
+    return file ? `${line}, file ${file}` : line;
+  }),
 );
 registerStatusSection("decisions", (s) =>
   Object.values(s.decisions).map((d) => `${d.id}: ${d.text}`),

@@ -52,6 +52,47 @@ test("agent status includes the stop, requests, budget, branch and tip", async (
   expect(text).toContain("Scout: settled (budget), requests 12/12, branch topic @ abc123");
 });
 
+test("agent status shows the latest checkpoint and hand-over, and whether the lead acknowledged it", async () => {
+  const s = await start();
+  const log = openLog(join(s.dir, "agents", "Scout.jsonl"), s.host.now);
+  log.append({
+    type: "session",
+    kind: "sub",
+    name: "Scout",
+    agentDef: "scout",
+    depth: 1,
+    cwd: s.root,
+    model: "model",
+    sessionFile: "scout",
+    branch: "topic",
+    head: "abc123",
+  });
+  log.append({ type: "checkpoint", summary: "parser\n  done", sha: "c0ffee1" });
+  await s.host.advance(15_000);
+  const scout = async () =>
+    (await s.action("status", { section: "agents" }))
+      .split("\n")
+      .find((l) => l.startsWith("Scout"));
+  const line =
+    "Scout: running, requests 0/?, branch topic @ abc123, checkpoint c0ffee1: parser done";
+  expect(await scout()).toBe(line);
+  log.append({
+    type: "handover",
+    status: "partial",
+    sha: "deadbee",
+    branch: "topic",
+    dirty: false,
+    summary: "x".repeat(200),
+    handoverFile: "notes/handover.md",
+    claims: [],
+  });
+  await s.host.advance(15_000);
+  const handover = `hand-over partial deadbee: ${"x".repeat(119)}…, file notes/handover.md`;
+  expect(await scout()).toBe(`${line}, ${handover}`);
+  await s.action("ack", { key: "handover:Scout" });
+  expect(await scout()).toBe(`${line}, ${handover.replace("deadbee", "deadbee acknowledged")}`);
+});
+
 test("actions and status sections replace by name and see the current session", async () => {
   const input = { name: "existing" };
   const s = await start();

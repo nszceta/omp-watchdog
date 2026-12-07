@@ -1,0 +1,189 @@
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+
+export type FakeAgent = ExtensionContext["agent"];
+export type FakeHandler = (event: { type: string }, ctx: ExtensionContext) => unknown;
+export type FakeBusListener = (data: unknown) => void;
+
+export interface FakeTimer {
+  readonly kind: "interval" | "timeout";
+  readonly ms: number;
+  /** Fake-clock time of the next run. */
+  dueAt: number;
+  run(): unknown;
+}
+
+export interface FakeHostOptions {
+  agent?: Partial<FakeAgent>;
+  cwd?: string;
+  /** Start of the fake clock, in epoch milliseconds. */
+  now?: number;
+}
+
+/**
+ * A fake of the omp extension host: only the surfaces named here exist on `pi` and `ctx`.
+ * Both are plain objects, so a test removes or replaces a surface by assigning to it.
+ */
+export interface FakeHost {
+  readonly pi: ExtensionAPI;
+  readonly ctx: ExtensionContext;
+
+  /** `ctx.agent`. */
+  agent: FakeAgent;
+  /** `ctx.isIdle()`. */
+  idle: boolean;
+  /** `ctx.sessionManager.getSessionFile()`. */
+  sessionFile: string | undefined;
+  /** `ctx.sessionManager.getArtifactsDir()`. */
+  artifactsDir: string | null;
+
+  /** Handlers registered with `pi.on`, by event name. */
+  readonly handlers: Map<string, FakeHandler[]>;
+  /** Listeners registered with `pi.events.on`, by channel. */
+  readonly busListeners: Map<string, FakeBusListener[]>;
+  /** Calls to `pi.sendMessage`. */
+  readonly messages: Array<{ message: unknown; options: unknown }>;
+  /** Calls to `pi.sendUserMessage`. */
+  readonly userMessages: Array<{ content: unknown; options: unknown }>;
+  /** Definitions passed to `pi.registerTool`. */
+  readonly tools: Array<{ name: string }>;
+  /** Options passed to `pi.registerCommand`, by command name. */
+  readonly commands: Map<string, { handler: (args: string, ctx: never) => unknown }>;
+  /** Calls to `pi.setActiveTools`. */
+  readonly activeTools: string[][];
+  /** Timers that have not been cleared; a fired timeout is removed. */
+  readonly timers: FakeTimer[];
+  /** Calls to `ctx.setInterval` so far, cleared or not. */
+  intervalsCreated: number;
+
+  /** The fake clock, in epoch milliseconds. */
+  now(): number;
+  /**
+   * Run the `pi.on` handlers of `event` in registration order with `{ type: event, ...payload }`
+   * and `ctx`, awaiting each; returns their results.
+   */
+  emit(event: string, payload?: object): Promise<unknown[]>;
+  /** Move the fake clock forward, running each due timer in time order and awaiting it. */
+  advance(ms: number): Promise<void>;
+}
+
+const DEFAULT_NOW = Date.UTC(2026, 0, 1);
+
+export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
+  let clock = options.now ?? DEFAULT_NOW;
+
+  const schedule = (kind: FakeTimer["kind"], callback: unknown, ms = 0, args: unknown[] = []) => {
+    const timer: FakeTimer = {
+      kind,
+      ms,
+      dueAt: clock + ms,
+      run: () => (callback as (...rest: unknown[]) => unknown)(...args),
+    };
+    host.timers.push(timer);
+    return timer;
+  };
+  const drop = (timer: unknown) => {
+    const index = host.timers.indexOf(timer as FakeTimer);
+    if (index !== -1) host.timers.splice(index, 1);
+  };
+
+  const pi = {
+    on(event: string, handler: FakeHandler) {
+      const list = host.handlers.get(event) ?? [];
+      list.push(handler);
+      host.handlers.set(event, list);
+    },
+    events: {
+      on(channel: string, listener: FakeBusListener) {
+        const list = host.busListeners.get(channel) ?? [];
+        list.push(listener);
+        host.busListeners.set(channel, list);
+        return () => {
+          const index = list.indexOf(listener);
+          if (index !== -1) list.splice(index, 1);
+        };
+      },
+      emit(channel: string, data: unknown) {
+        for (const listener of [...(host.busListeners.get(channel) ?? [])]) listener(data);
+      },
+    },
+    sendMessage(message: unknown, messageOptions?: unknown) {
+      host.messages.push({ message, options: messageOptions });
+    },
+    async sendUserMessage(content: unknown, messageOptions?: unknown) {
+      host.userMessages.push({ content, options: messageOptions });
+    },
+    registerTool(tool: { name: string }) {
+      host.tools.push(tool);
+    },
+    registerCommand(name: string, command: { handler: (args: string, ctx: never) => unknown }) {
+      host.commands.set(name, command);
+    },
+    async setActiveTools(toolNames: string[]) {
+      host.activeTools.push([...toolNames]);
+    },
+  };
+
+  const ctx = {
+    cwd: options.cwd ?? process.cwd(),
+    hasUI: false,
+    get agent() {
+      return host.agent;
+    },
+    isIdle: () => host.idle,
+    sessionManager: {
+      getSessionFile: () => host.sessionFile,
+      getArtifactsDir: () => host.artifactsDir,
+    },
+    setInterval(callback: unknown, ms?: number, ...args: unknown[]) {
+      host.intervalsCreated += 1;
+      return schedule("interval", callback, ms, args);
+    },
+    setTimeout(callback: unknown, ms?: number, ...args: unknown[]) {
+      return schedule("timeout", callback, ms, args);
+    },
+    clearTimer: drop,
+  };
+
+  const host: FakeHost = {
+    pi: pi as unknown as ExtensionAPI,
+    ctx: ctx as unknown as ExtensionContext,
+    agent: { kind: "main", id: "Main", name: "main", depth: 0, ...options.agent },
+    idle: true,
+    sessionFile: undefined,
+    artifactsDir: null,
+    handlers: new Map(),
+    busListeners: new Map(),
+    messages: [],
+    userMessages: [],
+    tools: [],
+    commands: new Map(),
+    activeTools: [],
+    timers: [],
+    intervalsCreated: 0,
+    now: () => clock,
+    async emit(event, payload = {}) {
+      const results: unknown[] = [];
+      for (const handler of [...(host.handlers.get(event) ?? [])]) {
+        results.push(await handler({ ...payload, type: event }, host.ctx));
+      }
+      return results;
+    },
+    async advance(ms) {
+      const end = clock + ms;
+      for (;;) {
+        let next: FakeTimer | undefined;
+        for (const timer of host.timers) {
+          if (timer.dueAt <= end && (next === undefined || timer.dueAt < next.dueAt)) next = timer;
+        }
+        if (next === undefined) break;
+        clock = Math.max(clock, next.dueAt);
+        if (next.kind === "timeout") drop(next);
+        // A repeating timer always moves forward, so a zero period cannot loop forever.
+        else next.dueAt += Math.max(next.ms, 1);
+        await next.run();
+      }
+      clock = end;
+    },
+  };
+  return host;
+}

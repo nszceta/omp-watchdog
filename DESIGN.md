@@ -72,21 +72,22 @@ Paths are relative to the oh-my-pi repository at `v19.4.8`; `CA` is `packages/co
 | Spawn-time model | `before_subagent_spawn` handler may return `{ model?, note? }`. | `CA/extensibility/extensions/types.ts:1337` |
 | Where a session lives | `ctx.sessionManager.getArtifactsDir()` is the **root** session's artefacts directory for every agent in a spawn tree: a subagent's session manager adopts its parent's artefact manager. The root's directory is its session file path without `.jsonl`. A subagent's session file is `<root dir>/<id>.jsonl` at depth 1 and `<root dir>/<parentId>/<parentId>.<id>.jsonl` below; its header carries `parentSession` and `forkTrigger: "task"`. | `CA/session/session-manager.ts:213-216,3980-3987`, `CA/task/executor.ts:5304,5903-5905`, `CA/internal-urls/registry-helpers.ts:68-70`, `CA/session/session-entries.ts:136-161` |
 | Plugin settings | `getPluginSettings(name, cwd)` from `@oh-my-pi/pi-coding-agent/extensibility/plugins`. | `CA/extensibility/plugins/loader.ts:495` |
+| Depth-two artefact root | `getArtifactsDir()` is the same directory in Main and its grandchild. | [19.4.8 host contract](docs/host-contract.md): the grandchild's file is `<root>/Branch/Branch.Leaf.jsonl`, but its artefact directory is `<root>`. |
+| Self-steer | A worker can send itself `pi.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" })`. | Branch's later provider context contained the exact agent-attributed marker. |
+| Refusal detail in a worker | The worker's `message_end` handler sees the provider's `stopDetails`. | A controlled wire refusal produced `stopReason: "error"` and `stopDetails.type: "refusal"` in a restricted scout. |
+| Post-compaction note | A `nextTurn` message sent from `session_compact` reaches the resumed request before the auto-continue. | `session.compacting` → `session_compact` → send; the provider context contained summary → note → auto-continue. |
+| Read host budgets | Read the `cfgTaskSoftRequestBudget`, `cfgTaskAgentSoftRequestBudget` and `cfgTaskMaxRuntimeMs` handles from `@oh-my-pi/pi-coding-agent/task/settings` with `.get(findScopedSettings(ctx.cwd))` (`config/settings` subpath). | The live values matched the nondefault config overlay: `31`, `{scout: 17}`, `135000`. |
+| Worker-thread timers | `ctx.setInterval` fires on the worker thread. | Both the subagent instance and its interval callback observed `isMainThread === false`. |
+| Restricted reporters | Tool restriction does not disable extension handlers. | In the plan-mode test, nine read-only scouts reported `session_start` with only `read`, `grep`, `glob` and `web_search` active. |
 
 ### 4.2 Not yet verified against a running omp
 
 Each is a probe in the host-contract work; the design names its fallback.
 
-| Assumption | Fallback if false |
+| False on omp 19.4.8 (observed reason) | Design fallback |
 |---|---|
-| `getArtifactsDir()` in a nested subagent (depth ≥ 2) returns the root session's directory. | Walk the `parentSession` header chain while `forkTrigger === "task"`. |
-| `pi.events` in the main session receives lifecycle and progress frames for nested subagents. | Rely on each agent's own reporter file ([§6.1](#61-layout)). |
-| A subagent's extension instance may call `pi.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" })` on itself. | Budget warning goes to the lead as a note instead. |
-| `message_end` in a subagent carries `stopDetails` for a refused assistant message. | Read the `provider_refusal` custom entry from the subagent's session. |
-| A `sendMessage(..., { deliverAs: "nextTurn" })` issued from `session_compact` lands after the summary and before the auto-continue. | Inject on the next `before_agent_start` and through `session.compacting` only. |
-| An extension can read `task.softRequestBudget`, `task.agentSoftRequestBudget` and `task.maxRuntimeMs`. | Plugin settings mirror the values; with none set, budget rules are off. |
-| `ctx.setInterval` runs in a subagent instance on a worker thread. | Worker instances stay timer-free (they are by design). |
-| A tool-restricted subagent still runs extension handlers, so its reporter writes facts. | It is tracked from bus frames only and marked `unreported`. |
+| Main receives nested lifecycle and progress frames. Main saw only `Branch`; `Branch` saw both channels for `Branch.Leaf`. | Read the nested agent's own reporter file ([§6.1](#61-layout)). |
+| A deep-imported `IrcBus.global()` reaches live host agents. The plain import could not load `@oh-my-pi/pi-utils`; sending through the packaged peer returned `failed: Unknown agent "Branch"` while Branch was running. | Treat `message_agent` as missing: suggest the resume to the lead instead of sending it. |
 
 ### 4.3 Gaps
 
@@ -133,9 +134,9 @@ The lead learns of a new fact two ways: a directory watch on `agents/` for immed
 (default 15 s) as the guarantee. The tick is one `ctx.setInterval`; every poll hangs off it with its own
 period. It lives as long as the session, so nothing needs re-arming.
 
-Two independent sources describe each agent: its own reporter and the host's bus frames. The reducer
-reconciles them. An agent whose worker thread dies leaves no `settled` fact, and the lifecycle frame
-`failed` alone classifies it as `crashed`.
+The lead sees its direct children's reporter files and bus frames; for deeper agents it relies on
+their own reporter files. The reducer reconciles the available facts. An agent whose worker thread
+dies leaves no `settled` fact, and the lifecycle frame `failed` alone classifies it as `crashed`.
 
 ## 6. Ledger
 
@@ -410,8 +411,8 @@ The effective budget `B` per agent follows the host's rule ([§4.1](#41-verified
   - `resume`: send the standard resume message, only if a `checkpoint` or `handover` fact exists since
     the last start, the agent is not isolated, and `resumes < maxAutoResumes` (default 2). The stop is
     then recorded without waking the lead. Sending needs the `message_agent` capability
-    ([§4.3](#43-gaps)), which exists only with `unsupportedHostAccess: on`; without it the policy
-    behaves as `notify`. A failed send wakes the lead.
+    ([§4.3](#43-gaps)). On omp 19.4.8 the private bus cannot reach a live child even with
+    `unsupportedHostAccess: on`, so the policy behaves as `notify`. A failed send wakes the lead.
 
 The plugin never resumes after `refused`, `error`, `aborted`, `crashed` or `no_work`: it cannot see the
 brief.

@@ -7,9 +7,8 @@ const minute = 60_000;
 export const STALL_ANSWER_MINUTES = 2;
 
 export function stallPrompt(minutes: number): string {
-  const wholeMinutes = Number.isInteger(minutes);
-  const amount = wholeMinutes ? minutes : Math.round(minutes * 60);
-  const unit = wholeMinutes ? "minute" : "second";
+  const unit = minutes < 1 ? "second" : "minute";
+  const amount = minutes < 1 ? Math.round(minutes * 60) : Math.floor(minutes);
   return `You showed no activity for ${amount} ${unit}${amount === 1 ? "" : "s"}. Call watchdog_justify with the reason and the minutes you expect to stay stopped. Ignore this message if you are working again.`;
 }
 

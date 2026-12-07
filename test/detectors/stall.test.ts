@@ -237,6 +237,17 @@ test("a sub-minute stall names the elapsed seconds in its prompt", async () => {
   expect(host.userMessages).toMatchObject([{ content: expect.stringContaining("15 seconds") }]);
 });
 
+test("a stall after off-tick activity reports completed minutes", async () => {
+  await worker();
+  await host.emit("agent_start");
+  await host.advance(1234);
+  await host.emit("tool_call", { toolName: "read", toolCallId: "a", input: {} });
+  await host.advance(5 * minute);
+  expect(host.userMessages).toEqual([]);
+  await host.advance(15_000);
+  expect(host.userMessages).toMatchObject([{ content: expect.stringContaining("for 5 minutes.") }]);
+});
+
 test("a subagent gets one steer per silent period during a continuing turn", async () => {
   await worker();
   await host.advance(6 * minute);

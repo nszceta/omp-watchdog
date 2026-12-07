@@ -1,0 +1,130 @@
+{
+  "name": "omp-watchdog",
+  "version": "0.1.0",
+  "description": "Durable ledger, typed events and advisory hygiene for Oh My Pi lead agents",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "src",
+    "README.md",
+    "DESIGN.md",
+    "LICENSE"
+  ],
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "check": "biome check .",
+    "format": "biome format --write ."
+  },
+  "omp": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "settings": {
+      "enabled": {
+        "type": "boolean",
+        "description": "Run the watchdog in new sessions",
+        "default": true
+      },
+      "onBudgetStop": {
+        "type": "enum",
+        "description": "What happens when an agent stops at its request budget or runtime limit: notify the lead, or send the standard resume",
+        "values": [
+          "notify",
+          "resume"
+        ],
+        "default": "notify"
+      },
+      "maxAutoResumes": {
+        "type": "number",
+        "description": "Automatic resumes allowed per agent",
+        "default": 2,
+        "min": 0,
+        "step": 1
+      },
+      "budgetWarnFraction": {
+        "type": "number",
+        "description": "Fraction of an agent's effective request budget at which it is warned",
+        "default": 0.8,
+        "min": 0.05,
+        "max": 1,
+        "step": 0.05
+      },
+      "stallMinutes": {
+        "type": "number",
+        "description": "Minutes without activity before a running agent is reported as stalled",
+        "default": 10,
+        "min": 1,
+        "step": 1
+      },
+      "refusalFallback": {
+        "type": "enum",
+        "description": "After a model refused: suggest the alternates at the next spawn, or apply the first one",
+        "values": [
+          "suggest",
+          "apply"
+        ],
+        "default": "suggest"
+      },
+      "refusalFallbackModels": {
+        "type": "string",
+        "description": "Ordered model selectors to offer after a refusal, separated by commas",
+        "default": ""
+      },
+      "acceptanceCommands": {
+        "type": "string",
+        "description": "Command prefixes that count as acceptance, separated by commas",
+        "default": "kata close, git merge, gh pr merge"
+      },
+      "replyGate": {
+        "type": "enum",
+        "description": "Add one continuation turn when a reply embeds a stale artefact or leaves claims unlisted, or never extend a turn",
+        "values": [
+          "continue",
+          "off"
+        ],
+        "default": "continue"
+      },
+      "wakeBurst": {
+        "type": "number",
+        "description": "Wakes the lead may receive in a burst",
+        "default": 2,
+        "min": 1,
+        "step": 1
+      },
+      "wakePerTenMinutes": {
+        "type": "number",
+        "description": "Wakes the lead may receive per ten minutes; further ones arrive as notes",
+        "default": 4,
+        "min": 1,
+        "step": 1
+      },
+      "tickSeconds": {
+        "type": "number",
+        "description": "Period of the lead's single timer, in seconds",
+        "default": 15,
+        "min": 1,
+        "step": 1
+      },
+      "unsupportedHostAccess": {
+        "type": "enum",
+        "description": "Allow the one deep import of host internals that sending a message to another agent needs",
+        "values": [
+          "off",
+          "on"
+        ],
+        "default": "off"
+      }
+    }
+  },
+  "peerDependencies": {
+    "@oh-my-pi/pi-coding-agent": ">=19.4.8 <20"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.13",
+    "@oh-my-pi/pi-coding-agent": "^19.4.8",
+    "@types/bun": "^1.3.5",
+    "typescript": "^5.9.3"
+  }
+}

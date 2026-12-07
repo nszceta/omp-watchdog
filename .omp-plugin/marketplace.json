@@ -1,0 +1,22 @@
+{
+  "name": "nszceta",
+  "owner": {
+    "name": "nszceta"
+  },
+  "metadata": {
+    "description": "OMP plugins maintained by nszceta"
+  },
+  "plugins": [
+    {
+      "name": "omp-watchdog",
+      "description": "Durable ledger, typed events and advisory hygiene for Oh My Pi lead agents",
+      "version": "0.1.0",
+      "source": {
+        "source": "github",
+        "repo": "nszceta/omp-watchdog"
+      },
+      "repository": "https://github.com/nszceta/omp-watchdog",
+      "license": "MIT"
+    }
+  ]
+}

@@ -76,6 +76,21 @@ omp plugin marketplace add https://github.com/nszceta/omp-watchdog.git
 omp plugin install omp-watchdog@nszceta
 ```
 
+## Development
+
+```sh
+bun install
+bun test
+bun run typecheck
+bun run check
+```
+
+For a one-off run without installing:
+
+```sh
+omp --extension ./src/index.ts
+```
+
 ## Documents
 
 - [DESIGN.md](DESIGN.md): ledger format, event table, delivery rules, each mechanism, host facts

@@ -90,7 +90,7 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
   const registerTool: Host["registerTool"] = (tool) => {
     const key = `tool:${tool.name}`;
     const callbacks = {
-      execute: guarded(report, key, tool.execute.bind(tool)),
+      execute: tool.execute.bind(tool),
       renderCall: tool.renderCall && guarded(report, key, tool.renderCall),
       renderResult: tool.renderResult && guarded(report, key, tool.renderResult),
       onSession: tool.onSession && guarded(report, key, tool.onSession),
@@ -102,7 +102,7 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
       const definition: typeof tool = {
         ...tool,
         execute: async (...args) =>
-          (await get()?.execute(...args)) ?? {
+          get()?.execute(...args) ?? {
             isError: true,
             content: [{ type: "text", text: "Watchdog tool is unavailable in this session." }],
           },
@@ -122,7 +122,7 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
     bind(
       key,
       {
-        handler: guarded(report, key, command.handler),
+        handler: command.handler.bind(command),
         complete:
           command.getArgumentCompletions && guarded(report, key, command.getArgumentCompletions),
       },

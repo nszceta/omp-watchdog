@@ -562,6 +562,53 @@ test("an absent host logger does not redirect errors to the operator's terminal"
   }
 });
 
+test("tool and command errors reach the host without disabling the next invocation", async () => {
+  const original = detectors.length;
+  const toolError = new Error("Unknown revision"),
+    commandError = new Error("Missing argument");
+  detectors.push({
+    id: "validation",
+    roles: ["lead"],
+    start(rt) {
+      rt.host.registerTool({
+        name: "revision",
+        label: "Revision",
+        description: "Check a revision",
+        parameters: { type: "object", properties: {} },
+        async execute(callId) {
+          if (callId === "bad") throw toolError;
+          return { content: [{ type: "text", text: "accepted" }] };
+        },
+      });
+      rt.host.registerCommand("record", {
+        async handler(text) {
+          if (!text) throw commandError;
+          rt.appendRun({ type: "decision", id: "record", source: "lead", text });
+        },
+      });
+    },
+  });
+  try {
+    const host = await start(),
+      tool = host.tools[0],
+      command = host.commands.get("record");
+    assert(tool && command);
+    const execute = (id: string) => tool.execute(id, {}, undefined, undefined, host.ctx);
+    await assert.rejects(execute("bad"), (error) => error === toolError);
+    expect((await execute("good")).content).toEqual([{ type: "text", text: "accepted" }]);
+    await assert.rejects(command.handler("", host.ctx), (error) => error === commandError);
+    await command.handler("accepted", host.ctx);
+    expect(records("run.jsonl").at(-1)).toMatchObject({
+      type: "decision",
+      id: "record",
+      text: "accepted",
+    });
+    expect(host.errors).toEqual([]);
+  } finally {
+    detectors.splice(original);
+  }
+});
+
 for (const change of ["session_switch", "session_branch"])
   test(`${change} moves the complete role, including cached host registrations`, async () => {
     const original = detectors.length;

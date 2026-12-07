@@ -100,6 +100,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     if (index !== -1) host.timers.splice(index, 1);
   };
 
+  let enabledTools: string[] = [];
   const pi = {
     logger: {
       error(message: string, details: unknown) {
@@ -139,11 +140,15 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     registerTool(tool: FakeTool) {
       host.tools.push(tool);
+      if (!tool.defaultInactive && !tool.hidden && !enabledTools.includes(tool.name))
+        enabledTools.push(tool.name);
     },
     registerCommand(name: string, command: FakeCommand) {
       host.commands.set(name, command);
     },
+    getActiveTools: () => [...enabledTools],
     async setActiveTools(toolNames: string[]) {
+      enabledTools = [...toolNames];
       host.activeTools.push([...toolNames]);
     },
   };

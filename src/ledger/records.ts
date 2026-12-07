@@ -103,6 +103,7 @@ const agentTypes = {
     summary: text,
     handoverFile: opt(text),
     claims,
+    tip: opt(text),
   }),
 };
 const bindFlag = shape({ flag: text }),

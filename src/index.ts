@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isSessionOff, registerWatchdogCommand } from "./commands/watchdog.ts";
 import { detectors } from "./detectors/index.ts";
 import type { readHostBudgetSettings } from "./host/capabilities.ts";
 import { guarded, readSettings, sessionFactory } from "./host/host.ts";
@@ -7,6 +8,8 @@ import { leadLedger, startLead } from "./roles/lead.ts";
 import { createRuntime, git } from "./roles/runtime.ts";
 import { startWorker, type WorkerState } from "./roles/worker.ts";
 import type { Runtime } from "./runtime.ts";
+import { registerLeadTool } from "./tools/lead-tool.ts";
+import { registerWorkerSignals } from "./tools/worker-signals.ts";
 
 /**
  * The role an agent session plays (DESIGN §5): the main session leads, every spawned session is
@@ -31,6 +34,21 @@ export function createWatchdog(
     if (settings.enabled === false) return;
     const now = options.now ?? Date.now;
     const ledgerDir = join(host.artifactsDir, "watchdog");
+    if (role === "lead" && isSessionOff(ledgerDir)) {
+      registerLeadTool(host);
+      registerWatchdogCommand(
+        host,
+        ledgerDir,
+        undefined,
+        detectors.filter((d) => d.roles.includes(role)).map((d) => d.id),
+      );
+      return;
+    }
+    if (role === "worker") {
+      const active = host.getActiveTools();
+      if (active.includes("watchdog"))
+        await host.setActiveTools(active.filter((name) => name !== "watchdog"));
+    }
     const policy = defaultPolicy(settings);
     const relocated = () => refresh()?.then((role) => role?.rt);
     const lead = role === "lead" ? leadLedger(host, ledgerDir, policy, now, relocated) : undefined;
@@ -48,6 +66,7 @@ export function createWatchdog(
       refresh: relocated,
       ...(lead && { lead }),
     });
+    await registerWorkerSignals(rt);
     if (lead) startLead(rt, lead);
     const worker = await startWorker(rt, options.budgets, previous?.worker);
     for (const detector of detectors)

@@ -6,6 +6,7 @@ import type {
   SubagentProgressPayload,
 } from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
 import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import { type CapabilityName, type CapabilityStatus, probeCapabilities } from "./capabilities.ts";
 
 export type { TaskToolDetails };
 
@@ -52,6 +53,8 @@ export interface Host
   interval(fn: () => void, ms: number): () => void;
   report(label: string, error: unknown): void;
   sessionBoundaryId(): string | undefined;
+  restart(): Promise<void>;
+  capabilities(): Record<CapabilityName, CapabilityStatus>;
 }
 
 // A failing subscription/writer is disabled for this session. Independent ones keep running.
@@ -85,7 +88,11 @@ export function guarded<A extends unknown[], R>(
 
 // An omp tool adapter and a command's UI entry can outlive a session. Install
 // their callbacks once; replace the target, not the registration, on a switch.
-function registrations(pi: ExtensionAPI, report: Host["report"]) {
+function registrations(
+  pi: ExtensionAPI,
+  report: Host["report"],
+  refresh: () => Promise<void> | undefined,
+) {
   const slots = new Map<string, { target: unknown }>();
   function bind<T>(key: string, target: T, install: (current: () => T | undefined) => void) {
     const existing = slots.get(key);
@@ -112,11 +119,16 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
     bind(key, callbacks, (get) => {
       const definition: typeof tool = {
         ...tool,
-        execute: async (...args) =>
-          get()?.execute(...args) ?? {
-            isError: true,
-            content: [{ type: "text", text: "Watchdog tool is unavailable in this session." }],
-          },
+        execute: async (...args) => {
+          const pending = refresh();
+          if (pending) await pending;
+          return (
+            get()?.execute(...args) ?? {
+              isError: true,
+              content: [{ type: "text", text: "Watchdog tool is unavailable in this session." }],
+            }
+          );
+        },
         ...(tool.renderCall && { renderCall: (...args) => get()?.renderCall?.(...args) }),
         ...(tool.renderResult && { renderResult: (...args) => get()?.renderResult?.(...args) }),
         ...(tool.onSession && { onSession: (...args) => get()?.onSession?.(...args) }),
@@ -141,6 +153,8 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
         pi.registerCommand(name, {
           ...command,
           handler: async (...args) => {
+            const pending = refresh();
+            if (pending) await pending;
             await get()?.handler(...args);
           },
           ...(command.getArgumentCompletions && {
@@ -178,7 +192,7 @@ export function sessionFactory<T>(
   return (pi) => {
     const report: Host["report"] = (label, error) =>
       pi.logger?.error(`[watchdog] ${label}`, { error: String(error) });
-    const names = registrations(pi, report);
+    const names = registrations(pi, report, () => transition ?? scope?.refresh());
     const installed = new Set<string>();
     // Keep the bus subscribed during a handoff: settings and git are asynchronous,
     // and unlike extension hooks a bus emitter does not wait for activation.
@@ -195,7 +209,7 @@ export function sessionFactory<T>(
         const off = pi.events.on(
           channel,
           guarded(report, channel, (data: unknown) => {
-            const pending = activating ? transition : scope?.refresh();
+            const pending = transition ?? scope?.refresh();
             if (pending) return pending.then(() => dispatch(data));
             dispatch(data);
           }),
@@ -238,19 +252,21 @@ export function sessionFactory<T>(
       transition = next;
       return next;
     }
-    async function reconcile(ctx: ExtensionContext, finalize = false) {
+    async function reconcile(ctx: ExtensionContext, finalize = false, restart = false) {
       const dir = ctx.sessionManager.getArtifactsDir();
-      if (!scope || dir !== scope.dir) {
+      if (restart || !scope || dir !== scope.dir) {
         activating = true;
         try {
           const previous =
             scope?.sessionId === ctx.sessionManager.getSessionId() ? current : undefined;
-          dispose(finalize && previous === undefined);
+          dispose(finalize && (restart || previous === undefined));
           await activate(dir, ctx, previous);
         } finally {
           activating = false;
           for (const [channel, slot] of channels) {
-            if (slot.listeners.size) continue;
+            // Keep the empty forwarder while paused: frames arriving during the
+            // next activation must reach its new listeners after startup.
+            if (slot.listeners.size || (restart && !current)) continue;
             slot.off();
             channels.delete(channel);
           }
@@ -277,6 +293,8 @@ export function sessionFactory<T>(
                   await dispatch(name, event, ctx);
                 } finally {
                   dispose(ctx.sessionManager.getArtifactsDir() === scope?.dir);
+                  for (const slot of channels.values()) slot.off();
+                  channels.clear();
                 }
                 return;
               }
@@ -436,6 +454,8 @@ export function sessionFactory<T>(
           scannedLeaf = leaf?.id;
           return scannedBoundary;
         },
+        restart: () => enqueue("watchdog restart", () => reconcile(ctx, true, true)),
+        capabilities: () => probeCapabilities(pi, ctx),
       };
       current = await start(host, () => refresh()?.then(() => current), previous);
     }

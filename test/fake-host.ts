@@ -78,6 +78,7 @@ export interface FakeHost {
   emit(event: string, payload?: object, agent?: FakeAgent): Promise<unknown[]>;
   /** Move the fake clock forward, running each due timer in time order and awaiting it. */
   advance(ms: number): Promise<void>;
+  readonly notifications: string[];
 }
 
 const DEFAULT_NOW = Date.UTC(2026, 0, 1);
@@ -100,6 +101,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     if (index !== -1) host.timers.splice(index, 1);
   };
 
+  let enabledTools: string[] = [];
   const pi = {
     logger: {
       error(message: string, details: unknown) {
@@ -139,11 +141,15 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     registerTool(tool: FakeTool) {
       host.tools.push(tool);
+      if (!tool.defaultInactive && !tool.hidden && !enabledTools.includes(tool.name))
+        enabledTools.push(tool.name);
     },
     registerCommand(name: string, command: FakeCommand) {
       host.commands.set(name, command);
     },
+    getActiveTools: () => [...enabledTools],
     async setActiveTools(toolNames: string[]) {
+      enabledTools = [...toolNames];
       host.activeTools.push([...toolNames]);
     },
   };
@@ -151,6 +157,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const ctx = {
     cwd: options.cwd ?? process.cwd(),
     hasUI: false,
+    ui: { notify: (message: string) => host.notifications.push(message) },
     model: options.model,
     get agent() {
       return host.agent;
@@ -199,6 +206,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     commands: new Map(),
     activeTools: [],
     timers: [],
+    notifications: [],
     intervalsCreated: 0,
     now: () => clock,
     async emit(event, payload = {}, agent) {

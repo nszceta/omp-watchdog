@@ -132,6 +132,16 @@ test("late delivery of a sent, cleared episode allows exactly one retraction", (
   ).toMatchObject({ state: "retracted", deliveredAt: 103 });
 });
 
+test("a hand-over preserves the observed branch tip separately from the submitted commit", () => {
+  const fact = parseRecord(JSON.stringify({ ...handover, tip: "b" }));
+  expect(parseRecord(JSON.stringify({ ...handover, tip: 42 }))).toBeNull();
+  if (!fact) throw new Error("unreadable hand-over");
+  expect(reduce(emptyState(), fact).agents.A?.attempt.handover).toMatchObject({
+    sha: "a",
+    tip: "b",
+  });
+});
+
 test("only movement of the hand-over branch before acknowledgement makes it stale", () => {
   const base = reduce(reduce(emptyState(), { ...session, worktree: "/repo" }), {
     ...handover,
@@ -152,6 +162,10 @@ test("only movement of the hand-over branch before acknowledgement makes it stal
   expect(reduce(base, tip).agents.A?.handover?.stale).toBe(true);
   const acked = reduce(reduce(base, event), { ...eventState, state: "acked" });
   expect(reduce(acked, tip).agents.A?.handover?.stale).toBe(false);
+  const { branch: _branch, ...detached } = handover;
+  const offBranch = reduce(base, { ...detached, claims: [] });
+  expect(offBranch.agents.A?.branch).toBeUndefined();
+  expect(reduce(reduce(offBranch, session), tip).agents.A?.handover?.stale).toBe(false);
 });
 
 test("a tip updates only the same branch in its known worktree", () => {

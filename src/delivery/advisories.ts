@@ -24,7 +24,10 @@ export function startDelivery(rt: Runtime) {
     if (
       message &&
       (a.state === "raised" ||
-        (a.state === "cleared" && a.deliveredAt !== undefined && a.retractionSentAt === undefined))
+        (a.state === "cleared" &&
+          a.ackedAt === undefined &&
+          a.deliveredAt !== undefined &&
+          a.retractionSentAt === undefined))
     ) {
       ready.add(a.key);
     } else ready.delete(a.key);

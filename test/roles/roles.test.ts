@@ -763,7 +763,7 @@ test("tool and command errors reach the host without disabling the next invocati
   });
   try {
     const host = await start(),
-      tool = host.tools[0],
+      tool = host.tools.find((t) => t.name === "revision"),
       command = host.commands.get("record");
     assert(tool && command);
     const execute = (id: string) => tool.execute(id, {}, undefined, undefined, host.ctx);
@@ -811,7 +811,7 @@ for (const change of ["session_switch", "session_branch"])
     try {
       const host = await start(),
         firstFile = host.sessionFile;
-      const registered = host.tools[0],
+      const registered = host.tools.find((t) => t.name === "directory"),
         command = host.commands.get("mark"),
         render = host.renderers.get("directory");
       assert(firstFile && registered && command && render);
@@ -866,7 +866,7 @@ for (const change of ["session_switch", "session_branch"])
       ]);
       expect(host.intervalsCreated).toBe(2);
       expect(host.timers.filter((t) => t.kind === "interval")).toHaveLength(1);
-      expect(host.tools).toHaveLength(1);
+      expect(host.tools.filter((t) => t.name === "directory")).toHaveLength(1);
       expect(host.handlers.get("message_end")).toHaveLength(1);
       expect(oldFiles.map((f) => readFileSync(f, "utf8"))).toEqual(old);
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -7,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +16,9 @@ import { join } from "node:path";
 import { detectors } from "../../src/detectors/index.ts";
 import { createWatchdog } from "../../src/index.ts";
 import { readFrom } from "../../src/ledger/log.ts";
-import { loadState } from "../../src/ledger/state.ts";
+import { emptyState, type LedgerState } from "../../src/ledger/reducer.ts";
+import { loadState, saveState } from "../../src/ledger/state.ts";
+import type { Runtime } from "../../src/runtime.ts";
 import { createFakeHost, type FakeHost, type FakeHostOptions } from "../fake-host.ts";
 
 let root: string, dir: string;
@@ -91,6 +95,16 @@ test("a worker records only typed session, stop, exec and successful per-target 
       input: { paths: ["one.ts", "two.ts"], input: sentinel },
       isError,
     });
+  for (const input of [
+    { path: "replace.ts", old_string: sentinel, new_string: "new" },
+    { path: "patch.ts", edits: [{ op: "create", diff: sentinel }] },
+  ])
+    await host.emit("tool_result", {
+      toolName: "edit",
+      toolCallId: input.path,
+      input,
+      isError: false,
+    });
   await host.emit("tool_result", {
     toolName: "write",
     toolCallId: "w1",
@@ -110,6 +124,8 @@ test("a worker records only typed session, stop, exec and successful per-target 
     "exec",
     "exec",
     "exec",
+    "write",
+    "write",
     "write",
     "write",
     "write",
@@ -147,9 +163,11 @@ test("a worker records only typed session, stop, exec and successful per-target 
       isError: name === "eval",
     });
   }
-  expect(facts.slice(6, 9)).toMatchObject([
+  expect(facts.slice(6, 11)).toMatchObject([
     { tool: "edit", toolCallId: "e1", path: "one.ts" },
     { tool: "edit", toolCallId: "e1", path: "two.ts" },
+    { tool: "edit", toolCallId: "replace.ts", path: "replace.ts" },
+    { tool: "edit", toolCallId: "patch.ts", path: "patch.ts" },
     { tool: "write", toolCallId: "w1", path: "three.ts" },
   ]);
   expect(facts.at(-2)).toMatchObject({ n: 2, stopDetailsType: "refusal", toolCalls: 0 });
@@ -218,6 +236,7 @@ test("lead tails a bus-invisible grandchild, samples direct frames and resumes f
       ],
     },
   });
+  await lead.advance(15_000);
   const state = loadState(dir);
   assert(state);
   expect(state.agents[child.id]).toMatchObject({
@@ -255,6 +274,7 @@ test("lead tails a bus-invisible grandchild, samples direct frames and resumes f
   writeFileSync(path, bytes);
   await assistant(nested);
   const resumed = await start();
+  await resumed.advance(15_000);
   const after = loadState(dir);
   assert(after);
   expect(after.agents[child.id]).toMatchObject({ depth: 2, requests: 2 });
@@ -306,7 +326,11 @@ test("registered detectors consume reduced records, share one tick, join inline 
       records("run.jsonl").filter((r) => r.type === "event" && r.key === "tick:lead"),
     ).toHaveLength(1);
     await host.emit("tool_result", { toolName: "clear" });
-    expect(loadState(dir)?.advisories["tick:lead"]?.state).toBe("cleared");
+    expect(records("run.jsonl").at(-1)).toMatchObject({
+      type: "event_state",
+      key: "tick:lead",
+      state: "cleared",
+    });
     await host.advance(15_000);
     expect(loadState(dir)?.advisories["tick:lead"]?.episode).toBe(2);
     const reply = {
@@ -333,76 +357,69 @@ for (const failure of ["open", "append"] as const)
       mkdirSync(join(dir, "agents"), { recursive: true });
       writeFileSync(path, "not JSON\n");
     }
-    const report = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const host = await start({ agent: child });
-      if (failure === "append") {
-        rmSync(path);
-        mkdirSync(path);
-        await assistant(host);
-      }
-      rmSync(path, { recursive: true });
+    const host = await start({ agent: child });
+    if (failure === "append") {
+      rmSync(path);
+      mkdirSync(path);
       await assistant(host);
-      await host.emit("agent_end");
-      expect(existsSync(path)).toBe(false);
-      expect(report).toHaveBeenCalledTimes(1);
-    } finally {
-      report.mockRestore();
     }
+    rmSync(path, { recursive: true });
+    await assistant(host);
+    await host.emit("agent_end");
+    expect(existsSync(path)).toBe(false);
+    expect(host.errors).toMatchObject([{ message: "[watchdog] write agent log" }]);
   });
 
 test("a torn log is quarantined across ticks and restart; other files still reduce", async () => {
   mkdirSync(join(dir, "agents"), { recursive: true });
   const path = join(dir, workerFile);
   writeFileSync(path, '{"seq":1}\n');
-  const report = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const host = await start();
-    expect(loadState(dir)?.run.torn?.[workerFile]).toMatchObject({
-      expected: 1,
-      message: "Invalid record",
-    });
-    writeFileSync(
-      path,
-      `${JSON.stringify({
-        v: 1,
-        seq: 1,
-        ts: 1,
-        agent: child.id,
-        type: "request",
-        n: 1,
-        toolCalls: 0,
-        stopReason: "stop",
-      })}\n`,
-    );
-    await host.advance(30_000);
-    await close(host);
-    await start();
-    expect(loadState(dir)?.agents[child.id]).toBeUndefined();
-    expect(loadState(dir)?.agents.Main?.reported).toBe(true);
-    expect(report).toHaveBeenCalledTimes(1);
-  } finally {
-    report.mockRestore();
-  }
+  const host = await start();
+  await host.advance(15_000);
+  expect(loadState(dir)?.run.torn?.[workerFile]).toMatchObject({
+    expected: 1,
+    message: "Invalid record",
+  });
+  writeFileSync(
+    path,
+    `${JSON.stringify({
+      v: 1,
+      seq: 1,
+      ts: 1,
+      agent: child.id,
+      type: "request",
+      n: 1,
+      toolCalls: 0,
+      stopReason: "stop",
+    })}\n`,
+  );
+  await host.advance(30_000);
+  await close(host);
+  const restarted = await start();
+  await restarted.advance(15_000);
+  expect(loadState(dir)?.agents[child.id]).toBeUndefined();
+  expect(loadState(dir)?.agents.Main?.reported).toBe(true);
+  expect(host.errors).toMatchObject([{ message: `[watchdog] ${workerFile}` }]);
+  expect(restarted.errors).toEqual([]);
 });
 
 test("a watcher reduces a new worker before the first tick or bus frame", async () => {
-  const reduced = Promise.withResolvers<void>();
+  const reduced = Promise.withResolvers<string | undefined>();
   const original = detectors.length;
   detectors.push({
     id: "observer",
     roles: ["lead"],
     start(rt) {
-      rt.onRecords((records) => {
-        if (records.some((r) => r.type === "session" && r.agent === child.id)) reduced.resolve();
+      rt.onRecords((records, state) => {
+        if (records.some((r) => r.type === "session" && r.agent === child.id))
+          reduced.resolve(state.agents[child.id]?.parentId);
       });
     },
   });
   try {
     await start();
     await start({ agent: child });
-    await reduced.promise;
-    expect(loadState(dir)?.agents[child.id]?.parentId).toBe("Branch");
+    expect(await reduced.promise).toBe("Branch");
   } finally {
     detectors.splice(original);
   }
@@ -420,7 +437,6 @@ test("a rejected detector hook is recorded once without suppressing sibling hook
       rt.onToolResult(() => "still active");
     },
   });
-  const report = spyOn(console, "error").mockImplementation(() => {});
   try {
     const host = await start({ agent: child });
     for (const path of ["first", "second"]) {
@@ -438,9 +454,10 @@ test("a rejected detector hook is recorded once without suppressing sibling hook
         .filter((r) => r.type === "write")
         .map((r) => r.path),
     ).toEqual(["first", "second"]);
-    expect(report).toHaveBeenCalledTimes(1);
+    expect(host.errors).toMatchObject([
+      { message: "[watchdog] onToolResult", details: { error: "Error: detector failed" } },
+    ]);
   } finally {
-    report.mockRestore();
     detectors.splice(original);
   }
 });
@@ -468,10 +485,278 @@ test("a new lead notifies detectors of worker records written while it was offli
     },
   });
   try {
-    await start();
+    const host = await start();
+    await host.advance(15_000);
     expect(loadState(dir)?.advisories[`offline-stop:${child.id}`]).toMatchObject({
       payload: { requests: 1 },
     });
+  } finally {
+    detectors.splice(original);
+  }
+});
+
+test("an advisor's tool call and result delivered to the lead are not the lead's facts", async () => {
+  const host = await start();
+  const advisor = {
+    kind: "sub",
+    id: "advisor",
+    name: "advisor",
+    depth: 0,
+    parentId: "Main",
+  } as const;
+  await host.emit("tool_call", tool, advisor);
+  await host.emit("tool_result", { ...tool, isError: false }, advisor);
+  await host.emit("tool_call", { ...tool, toolCallId: "mine" });
+  const execs = records("agents/Main.jsonl").filter((r) => r.type === "exec");
+  expect(execs.map((r) => r.toolCallId)).toEqual(["mine"]);
+  expect(existsSync(join(dir, "agents/advisor.jsonl"))).toBe(false);
+});
+
+test("session facts identify the actual git worktree, commit and branch only in a repository", async () => {
+  await close(await start({ agent: child }));
+  const [plain] = records(workerFile);
+  expect(plain?.type).toBe("session");
+  for (const field of ["worktree", "head", "branch"]) expect(plain).not.toHaveProperty(field);
+  const repo = join(root, "repository");
+  execFileSync("git", ["init", "--quiet", "--initial-branch=probe", repo]);
+  execFileSync("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "initial",
+  ]);
+  const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const cwd = join(repo, "subdir");
+  mkdirSync(cwd);
+  await start({ agent: child, cwd });
+  expect(records(workerFile).at(-1)).toMatchObject({
+    type: "session",
+    cwd,
+    worktree: repo,
+    branch: "probe",
+    head,
+  });
+});
+
+test("an absent host logger does not redirect errors to the operator's terminal", async () => {
+  const host = await start({ agent: child });
+  Reflect.deleteProperty(host.pi, "logger");
+  const stderr = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const path = join(dir, workerFile);
+    rmSync(path);
+    mkdirSync(path);
+    await assistant(host);
+    expect(stderr).not.toHaveBeenCalled();
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+for (const change of ["session_switch", "session_branch"])
+  test(`${change} moves the complete role, including cached host registrations`, async () => {
+    const original = detectors.length;
+    detectors.push({
+      id: "bindings",
+      roles: ["lead"],
+      start(rt) {
+        rt.host.registerTool({
+          name: "directory",
+          description: "Report this session's directory",
+          label: "Directory",
+          parameters: { type: "object", properties: {} },
+          async execute() {
+            return { content: [{ type: "text", text: rt.ledgerDir }] };
+          },
+        });
+        rt.host.registerCommand("mark", {
+          async handler() {
+            rt.appendRun({ type: "decision", id: "mark", source: "lead", text: rt.ledgerDir });
+          },
+        });
+        rt.host.registerMessageRenderer("directory", () => rt.ledgerDir);
+        return () =>
+          rt.appendRun({ type: "decision", id: "stopped", source: "lead", text: rt.ledgerDir });
+      },
+    });
+    try {
+      const host = await start(),
+        firstFile = host.sessionFile;
+      const registered = host.tools[0],
+        command = host.commands.get("mark"),
+        render = host.renderers.get("directory");
+      assert(firstFile && registered && command && render);
+      const execute = () => registered.execute("id", {}, undefined, undefined, host.ctx);
+      const displayed = () =>
+        render(
+          { role: "custom", customType: "directory", content: "", display: true, timestamp: 0 },
+          { expanded: false },
+          {} as Parameters<typeof render>[2],
+        );
+      expect((await execute()).content).toEqual([{ type: "text", text: dir }]);
+      await assistant(host);
+      const next = join(root, "next"),
+        nextDir = join(next, "watchdog");
+      host.artifactsDir = next;
+      host.sessionFile = `${next}.jsonl`;
+      host.parentSession = firstFile;
+      await host.emit(change);
+      expect(loadState(dir)?.agents.Main?.requests).toBe(1);
+      expect(loadState(dir)?.decisions.stopped?.text).toBe(dir);
+      const oldFiles = ["state.json", "run.jsonl", "agents/Main.jsonl"].map((f) => join(dir, f));
+      const old = oldFiles.map((f) => readFileSync(f, "utf8"));
+      // Tree navigation within this session must not start it again.
+      await host.emit("session_tree");
+      await host.emit("session_switch");
+      await assistant(host);
+      host.pi.events.emit("task:subagent:lifecycle", {
+        id: "NewChild",
+        agent: "task",
+        index: 0,
+        status: "started",
+      });
+      await command.handler("", host.ctx);
+      expect(displayed()).toBe(nextDir);
+      expect((await execute()).content).toEqual([{ type: "text", text: nextDir }]);
+      await host.advance(15_000);
+      const state = loadState(nextDir);
+      expect(state?.run.origin).toMatchObject({
+        sessionFile: host.sessionFile,
+        forkedFrom: firstFile,
+      });
+      expect(state?.decisions.mark?.text).toBe(nextDir);
+      expect(state?.agents.NewChild?.state).toBe("running");
+      expect(readFrom(join(nextDir, "run.jsonl"), 0).records.map((r) => r.type)).toEqual([
+        "origin",
+        "lifecycle",
+        "decision",
+      ]);
+      expect(readFrom(join(nextDir, "agents/Main.jsonl"), 0).records.map((r) => r.type)).toEqual([
+        "session",
+        "request",
+      ]);
+      expect(host.intervalsCreated).toBe(2);
+      expect(host.timers.filter((t) => t.kind === "interval")).toHaveLength(1);
+      expect(host.tools).toHaveLength(1);
+      expect(host.handlers.get("message_end")).toHaveLength(1);
+      expect(oldFiles.map((f) => readFileSync(f, "utf8"))).toEqual(old);
+
+      host.artifactsDir = null;
+      host.sessionFile = undefined;
+      await host.emit("session_switch");
+      const log = join(nextDir, "agents/Main.jsonl");
+      const before = readFileSync(log, "utf8");
+      expect(host.timers).toHaveLength(0);
+      expect((await execute()).isError).toBe(true);
+      expect(displayed()).toBeUndefined();
+      await command.handler("", host.ctx);
+      await assistant(host);
+      expect(loadState(nextDir)?.decisions.stopped?.text).toBe(nextDir);
+      expect(readFileSync(log, "utf8")).toBe(before);
+      expect(readFrom(join(nextDir, "run.jsonl"), 0).records.at(-1)).toMatchObject({
+        type: "decision",
+        id: "stopped",
+      });
+    } finally {
+      detectors.splice(original);
+    }
+  });
+
+test("worker state reuses an unchanged snapshot and invalidates on either size or mtime", async () => {
+  const original = detectors.length;
+  const sessions: Runtime[] = [];
+  detectors.push({
+    id: "snapshot-reader",
+    roles: ["worker"],
+    start(rt) {
+      sessions.push(rt);
+    },
+  });
+  try {
+    await start({ agent: child });
+    const [rt] = sessions;
+    assert(rt);
+    const onDisk = emptyState(),
+      path = join(dir, "state.json");
+    const saveAt = (seconds: number) => {
+      saveState(dir, onDisk);
+      utimesSync(path, seconds, seconds);
+    };
+    saveAt(10);
+    const first = rt.state();
+    expect(rt.state()).toBe(first);
+    onDisk.policy.tickSeconds = 16;
+    saveAt(11); // same size, newer mtime
+    expect(rt.state().policy.tickSeconds).toBe(16);
+    onDisk.policy.tickSeconds = 105;
+    saveAt(11); // same mtime, different size
+    expect(rt.state().policy.tickSeconds).toBe(105);
+    rmSync(path);
+    expect(rt.state().policy.tickSeconds).toBe(15);
+  } finally {
+    detectors.splice(original);
+  }
+});
+
+test("a stale snapshot catches up to uninterrupted reduction without duplicate counts or episodes", async () => {
+  const original = detectors.length;
+  const sessions: Runtime[] = [];
+  let recovered: LedgerState | undefined;
+  detectors.push({
+    id: "recovery",
+    roles: ["lead"],
+    start(rt) {
+      sessions.push(rt);
+      rt.onRecords((batch, state) => {
+        if (
+          sessions.length === 2 &&
+          batch.some((r) => r.type === "event_state" && r.key === "signal:child")
+        )
+          recovered = state;
+      });
+    },
+  });
+  try {
+    const host = await start(),
+      worker = await start({ agent: child });
+    const [rt] = sessions;
+    assert(rt);
+    await assistant(worker, "toolUse", [{ type: "toolCall" }]);
+    const signal = { name: "signal", subject: "child", class: "note", payload: {} } as const;
+    rt.raise(signal);
+    await host.advance(15_000);
+    const file = join(dir, "state.json"),
+      saved = readFileSync(file, "utf8");
+    await assistant(worker, "toolUse", [{ type: "toolCall" }, { type: "toolCall" }]);
+    await worker.emit("agent_end");
+    rt.clear("signal:child");
+    rt.raise(signal);
+    expect(rt.state().advisories["signal:child"]?.episode).toBe(2);
+    expect(readFileSync(file, "utf8")).toBe(saved); // no synchronous snapshot per fact
+    await close(host);
+    const uninterrupted = loadState(dir);
+    assert(uninterrupted);
+    expect(uninterrupted.agents[child.id]).toMatchObject({
+      requests: 2,
+      toolCalls: 3,
+      state: "settled",
+    });
+    // A process that died before its next tick would leave this earlier snapshot.
+    writeFileSync(file, saved);
+    const restarted = await start();
+    await restarted.advance(15_000);
+    expect(recovered).toEqual(uninterrupted);
+    expect(loadState(dir)?.agents[child.id]).toEqual(uninterrupted.agents[child.id]);
+    expect(loadState(dir)?.advisories).toEqual(uninterrupted.advisories);
   } finally {
     detectors.splice(original);
   }

@@ -10,6 +10,7 @@ import type { Runtime } from "../runtime.ts";
 
 export interface LeadLedger extends Pick<Runtime, "state" | "onRecords" | "appendRun"> {
   scan(): void;
+  flush(): void;
   startObservers(): void;
   watch(): () => void;
 }
@@ -28,6 +29,7 @@ export function leadLedger(
   const notifications: Array<{ records: LedgerRecord[]; snapshot: LedgerState }> = [];
   let notifying = false;
   let observersReady = false;
+  let dirty = false;
   function read(file: string) {
     if ((state.run.torn && Object.hasOwn(state.run.torn, file)) || unreadable.has(file)) return;
     try {
@@ -71,7 +73,7 @@ export function leadLedger(
       if (next.done) streams.splice(streams.indexOf(winner), 1);
       else winner.head = next.value;
     }
-    saveState(dir, state);
+    dirty = true;
     // A detector may append while consuming this batch. Its listeners receive the
     // resulting batch only after all listeners saw the cause.
     if (records.length && (!observersReady || listeners.length)) {
@@ -100,6 +102,7 @@ export function leadLedger(
   scan();
   let writer: { append(input: RunRecordInput): unknown } | undefined;
   const appendRun = guarded(host.report, "write run.jsonl", (record: RunRecordInput) => {
+    if (!host.active) return;
     writer ??= openLog(join(dir, "run.jsonl"), now);
     writer.append(record);
     // A bus frame can arrive before the watch callback for its reporter.
@@ -112,6 +115,11 @@ export function leadLedger(
   return {
     state: () => state,
     scan,
+    flush: guarded(host.report, "save state", () => {
+      if (!dirty || !host.active) return;
+      saveState(dir, state);
+      dirty = false;
+    }),
     appendRun,
     startObservers() {
       // start() gets the current state, but detectors must also see facts that
@@ -151,7 +159,7 @@ export function startLead(rt: Runtime, lead: LeadLedger) {
       ...(forkedFrom && { forkedFrom }),
     });
   }
-  const offLifecycle = host.events.on(
+  host.events.on(
     "task:subagent:lifecycle",
     ({ id, agent, status, index, parentToolCallId, sessionFile }) => {
       rt.appendRun({
@@ -165,7 +173,7 @@ export function startLead(rt: Runtime, lead: LeadLedger) {
       });
     },
   );
-  const offProgress = host.events.on("task:subagent:progress", ({ progress }) => {
+  host.events.on("task:subagent:progress", ({ progress }) => {
     const { id, requests, currentTool, currentToolStartMs, contextTokens } = progress;
     const previous = rt.state().agents[id]?.attempt?.progress;
     if (previous && previous.currentTool === currentTool && rt.now() - previous.ts < 30_000) return;
@@ -201,10 +209,5 @@ export function startLead(rt: Runtime, lead: LeadLedger) {
   } catch (error) {
     host.report("start agent file watch", error);
   }
-  host.on("session_shutdown", () => {
-    offLifecycle();
-    offProgress();
-    close?.();
-    lead.scan();
-  });
+  if (close) host.onDispose(close);
 }

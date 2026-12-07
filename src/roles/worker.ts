@@ -92,10 +92,9 @@ export async function startWorker(rt: Runtime, readBudgets = readHostBudgetSetti
         isError,
       });
     if (isError || (toolName !== "edit" && toolName !== "write")) return;
-    const paths = toolName === "edit" ? input.paths : [input.path];
-    if (Array.isArray(paths))
-      for (const path of paths)
-        if (typeof path === "string")
-          rt.appendAgent({ type: "write", tool: toolName, toolCallId, path });
+    const paths = toolName === "edit" && Array.isArray(input.paths) ? input.paths : [input.path];
+    for (const path of paths)
+      if (typeof path === "string")
+        rt.appendAgent({ type: "write", tool: toolName, toolCallId, path });
   });
 }

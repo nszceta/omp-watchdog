@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { guarded, type Host } from "../host/host.ts";
 import { openLog } from "../ledger/log.ts";
@@ -36,12 +37,28 @@ async function context<T>(hooks: Array<(value: T) => ReturnType<Hook<"onReply">>
   return lines.length ? { additionalContext: lines.join("\n") } : undefined;
 }
 
+function cachedSnapshot(dir: string, policy: RunPolicy) {
+  const file = join(dir, "state.json");
+  let stamp: bigint | undefined, size: bigint | undefined;
+  let state: ReturnType<Runtime["state"]> | undefined;
+  return () => {
+    const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!state || stat?.mtimeNs !== stamp || stat?.size !== size) {
+      state = (stat && loadState(dir)) ?? { ...emptyState(), policy };
+      stamp = stat?.mtimeNs;
+      size = stat?.size;
+    }
+    return state;
+  };
+}
+
 export function createRuntime(host: Host, role: Role, deps: Dependencies): Runtime {
   const { ledgerDir, now, git, policy } = deps;
   const agentId = host.agent.id;
   const agentPath = join(ledgerDir, "agents", `${encodeURIComponent(agentId)}.jsonl`);
   let log: { append(input: AgentRecordInput): unknown } | undefined;
   const appendAgent = guarded(host.report, "write agent log", (record: AgentRecordInput) => {
+    if (!host.active) return;
     log ??= openLog(agentPath, now);
     log.append(record);
   });
@@ -81,7 +98,7 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
       if (result) return { continue: true, ...result };
     });
     let running = false;
-    const cancel = host.interval(async () => {
+    host.interval(async () => {
       if (running) return;
       running = true;
       try {
@@ -93,10 +110,10 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
             await job.run();
           }
       } finally {
+        lead().flush();
         running = false;
       }
     }, lead().state().policy.tickSeconds * 1000);
-    host.on("session_shutdown", cancel);
   }
   return {
     host,
@@ -107,7 +124,7 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
     now,
     git,
     appendAgent,
-    state: () => deps.lead?.state() ?? loadState(ledgerDir) ?? { ...emptyState(), policy },
+    state: deps.lead?.state ?? cachedSnapshot(ledgerDir, policy),
     onToolCall: (fn) => {
       calls.push(guarded(host.report, "onToolCall", fn));
     },

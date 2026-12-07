@@ -32,13 +32,18 @@ export function createWatchdog(
     const ledgerDir = join(host.artifactsDir, "watchdog");
     const policy = defaultPolicy(settings);
     const lead = role === "lead" ? leadLedger(host, ledgerDir, policy, now) : undefined;
+    if (lead)
+      host.onDispose(() => {
+        lead.scan();
+        lead.flush();
+      });
     const rt = createRuntime(host, role, { ledgerDir, policy, now, git, ...(lead && { lead }) });
     if (lead) startLead(rt, lead);
     await startWorker(rt, options.budgets);
     for (const detector of detectors)
       if (detector.roles.includes(role)) {
         const stop = guarded(host.report, detector.id, () => detector.start(rt))();
-        if (typeof stop === "function") host.on("session_shutdown", stop);
+        if (typeof stop === "function") host.onDispose(stop);
       }
     lead?.startObservers();
     lead?.scan();

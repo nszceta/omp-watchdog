@@ -6,7 +6,7 @@ import type { LedgerRecord, RunRecordInput } from "../ledger/records.ts";
 import { emptyState, type LedgerState, reduce } from "../ledger/reducer.ts";
 import { loadState, saveState } from "../ledger/state.ts";
 import type { RunPolicy } from "../policy.ts";
-import type { Runtime } from "../runtime.ts";
+import type { AgentChange, Runtime } from "../runtime.ts";
 
 export interface LeadLedger extends Pick<Runtime, "state" | "onRecords" | "appendRun"> {
   scan(): void;
@@ -25,9 +25,13 @@ export function leadLedger(
   const agents = join(dir, "agents");
   mkdirSync(agents, { recursive: true });
   let state = loadState(dir) ?? { ...emptyState(), policy };
-  const listeners: Array<(records: readonly LedgerRecord[], state: LedgerState) => void> = [];
+  const listeners: Array<Parameters<Runtime["onRecords"]>[0]> = [];
   const unreadable = new Set<string>();
-  const notifications: Array<{ records: LedgerRecord[]; snapshot: LedgerState }> = [];
+  const notifications: Array<{
+    records: LedgerRecord[];
+    snapshot: LedgerState;
+    changes: AgentChange[];
+  }> = [];
   let notifying = false;
   let observersReady = false;
   let dirty = false;
@@ -64,11 +68,36 @@ export function leadLedger(
     if (!changed) return;
     // Match replay's timestamp merge without reordering a single writer's sequence.
     const records: LedgerRecord[] = [];
+    const changes: AgentChange[] = [];
     for (;;) {
       let winner: (typeof streams)[number] | undefined;
       for (const stream of streams) if (!winner || stream.head.ts < winner.head.ts) winner = stream;
       if (!winner) break;
-      state = reduce(state, winner.head);
+      const previous = state;
+      const record = winner.head;
+      state = reduce(state, record);
+      if (state.agents !== previous.agents) {
+        const agentId =
+          "agentId" in record ? record.agentId : "agent" in record ? record.agent : undefined;
+        if (agentId !== undefined) {
+          const before = Object.hasOwn(previous.agents, agentId)
+            ? previous.agents[agentId]
+            : undefined;
+          const after = state.agents[agentId];
+          const a = before?.stop,
+            b = after?.stop;
+          if (
+            after &&
+            (before?.state !== after.state ||
+              a?.reason !== b?.reason ||
+              a?.source !== b?.source ||
+              a?.detail !== b?.detail ||
+              a?.at !== b?.at)
+          ) {
+            changes.push({ agentId, record, before, after });
+          }
+        }
+      }
       records.push(winner.head);
       const next = winner.iterator.next();
       if (next.done) streams.splice(streams.indexOf(winner), 1);
@@ -78,7 +107,7 @@ export function leadLedger(
     // A detector may append while consuming this batch. Its listeners receive the
     // resulting batch only after all listeners saw the cause.
     if (records.length && (!observersReady || listeners.length)) {
-      notifications.push({ records, snapshot: state });
+      notifications.push({ records, snapshot: state, changes });
       notify();
     }
   }
@@ -87,7 +116,7 @@ export function leadLedger(
     notifying = true;
     try {
       for (const batch of notifications)
-        for (const fn of listeners) fn(batch.records, batch.snapshot);
+        for (const fn of listeners) fn(batch.records, batch.snapshot, batch.changes);
     } finally {
       notifying = false;
       notifications.length = 0;

@@ -21,6 +21,7 @@ export interface FakeHostOptions {
   cwd?: string;
   sessionInit?: { agent?: string; isolated?: boolean };
   model?: { provider: string; id: string };
+  asyncJobs?: FakeContext["getAsyncJobSnapshot"];
   /** Start of the fake clock, in epoch milliseconds. */
   now?: number;
 }
@@ -154,6 +155,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       return host.agent;
     },
     isIdle: () => host.idle,
+    getAsyncJobSnapshot: options.asyncJobs ?? (() => null),
     sessionManager: {
       getCwd: () => host.cwd,
       getHeader: () => ({ parentSession: host.parentSession }),

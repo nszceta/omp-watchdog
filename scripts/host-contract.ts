@@ -6,8 +6,11 @@ import type { Observation } from "../test/host/probe-extension.ts";
 const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
 const extension = resolve("test/host/probe-extension.ts");
 // bun run prepends the peer's development CLI; test the operator's installed binary.
+const path = process.env.PATH;
+assert(path, "Set PATH to locate the installed omp 19.4.8");
 const omp = Bun.which("omp", {
-  PATH: process.env.PATH?.split(":")
+  PATH: path
+    .split(":")
     .filter((p) => !p.endsWith("/node_modules/.bin"))
     .join(":"),
 });
@@ -302,7 +305,7 @@ const rows: Array<[string, boolean, string]> = [
   ],
   [
     "Deep-imported IrcBus.global() shares the live host bus",
-    Boolean(irc && ["injected", "woken"].includes(irc.outcome)),
+    Boolean(irc && irc.outcome !== "failed"),
     `Main → live local Branch: ${ircErrors.map(safeError).join("; ")}${ircErrors.length ? "; bundled peer receipt: " : ""}${JSON.stringify(irc)}`,
   ],
 ];

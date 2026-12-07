@@ -80,9 +80,9 @@ Paths are relative to the oh-my-pi repository at `v19.4.8`; `CA` is `packages/co
 | Worker-thread timers | `ctx.setInterval` fires on the worker thread. | Both the subagent instance and its interval callback observed `isMainThread === false`. |
 | Restricted reporters | Tool restriction does not disable extension handlers. | In the plan-mode test, nine read-only scouts reported `session_start` with only `read`, `grep`, `glob` and `web_search` active. |
 
-### 4.2 Not yet verified against a running omp
+### 4.2 Assumptions disproved by the host contract
 
-Each is a probe in the host-contract work; the design names its fallback.
+These assumptions were false on omp 19.4.8. The design uses the fallback in each row.
 
 | False on omp 19.4.8 (observed reason) | Design fallback |
 |---|---|
@@ -411,8 +411,9 @@ The effective budget `B` per agent follows the host's rule ([§4.1](#41-verified
   - `resume`: send the standard resume message, only if a `checkpoint` or `handover` fact exists since
     the last start, the agent is not isolated, and `resumes < maxAutoResumes` (default 2). The stop is
     then recorded without waking the lead. Sending needs the `message_agent` capability
-    ([§4.3](#43-gaps)). On omp 19.4.8 the private bus cannot reach a live child even with
-    `unsupportedHostAccess: on`, so the policy behaves as `notify`. A failed send wakes the lead.
+    ([§4.3](#43-gaps)). On omp 19.4.8 the extension's deep import fails, and a bundled copy
+    does not share the host bus. Even with `unsupportedHostAccess: on`, the policy behaves as
+    `notify`. A failed send wakes the lead.
 
 The plugin never resumes after `refused`, `error`, `aborted`, `crashed` or `no_work`: it cannot see the
 brief.
@@ -685,8 +686,9 @@ strings are stored verbatim, capped at 300 characters. Nothing leaves the machin
   directory.
 - A fake host (`test/fake-host.ts`) that records `on`, `events.on`, `sendMessage` and tool
   registrations.
-- Host-contract probes that run a real `omp -p` with the extension and assert each row of
-  [§4.2](#42-not-yet-verified-against-a-running-omp).
+- Host-contract probes that run a real `omp -p` with the extension and record the verified surfaces
+  in [§4.1](#41-verified-in-source) and the disproved assumptions in
+  [§4.2](#42-assumptions-disproved-by-the-host-contract).
 - Incident replays: one fixture ledger per row of [§2](#2-incidents-and-the-mechanism-that-answers-each),
   asserting the exact events delivered and, as important, the ones that are not: a checkpoint does not
   wake the lead; a marker string in a comment has no path to an event; a cleared advisory is not

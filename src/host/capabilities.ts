@@ -50,7 +50,7 @@ export async function probeUnsupportedHostAccess(
   load = () => import("@oh-my-pi/pi-coding-agent/irc/bus"),
 ): Promise<typeof Irc.IrcBus | undefined> {
   if (setting !== "on") {
-    ircAccess.delete(pi);
+    ircAccess.set(pi, { status: "missing", reason: "unsupportedHostAccess is off" });
     return undefined;
   }
   try {
@@ -70,6 +70,7 @@ export async function probeUnsupportedHostAccess(
 export function probeCapabilities(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
+  readBudgets = readHostBudgetSettings,
 ): Record<CapabilityName, CapabilityStatus> {
   const bus = typeof pi.events?.on === "function";
   const hooks = typeof pi.on === "function";
@@ -78,7 +79,7 @@ export function probeCapabilities(
     budgets = { status: "missing", reason: "No session cwd for scoped budget settings" };
   else {
     try {
-      readHostBudgetSettings(ctx.cwd);
+      readBudgets(ctx.cwd);
       budgets = { status: "available" };
     } catch (error) {
       budgets = { status: "missing", reason: `Cannot read omp budget settings: ${error}` };
@@ -86,9 +87,12 @@ export function probeCapabilities(
   }
   return {
     subagent_bus: surface(bus, "No pi.events.on"),
-    nested_bus: bus
-      ? { status: "degraded", reason: "Nested frames reach their parent, not the lead" }
-      : { status: "missing", reason: "No pi.events.on" },
+    nested_bus: {
+      status: "missing",
+      reason: bus
+        ? "On omp 19.4.8 nested subagent frames reach their parent session only (docs/host-contract.md)"
+        : "No pi.events.on",
+    },
     self_steer: surface(typeof pi.sendUserMessage === "function", "No pi.sendUserMessage"),
     stop_details: surface(hooks, "No message_end hook"),
     host_budget_settings: budgets,
@@ -102,7 +106,7 @@ export function probeCapabilities(
     ),
     message_agent: ircAccess.get(pi) ?? {
       status: "missing",
-      reason: "unsupportedHostAccess is off",
+      reason: "Not yet probed; call probeUnsupportedHostAccess with the session's setting",
     },
   };
 }

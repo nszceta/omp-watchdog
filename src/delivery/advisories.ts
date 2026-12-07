@@ -96,9 +96,13 @@ export function startDelivery(rt: Runtime) {
     }
   }
   function observeEntries() {
-    if (!awaiting.size) return true;
     const tip = rt.host.sessionLeafId();
-    const head = scan?.head ?? tip;
+    if (!awaiting.size) {
+      leaf = tip;
+      scan = undefined;
+      return true;
+    }
+    let head = scan?.head ?? tip;
     if (!head || head === leaf) return true;
     let since = Infinity;
     for (const key of awaiting) {
@@ -106,15 +110,25 @@ export function startDelivery(rt: Runtime) {
       // A custom entry keeps the message timestamp, which may precede the sent record.
       if (a) since = Math.min(since, a.ts);
     }
-    const batch = rt.host.customMessageEntries(customType, since, scan?.next ?? head, leaf);
-    for (const details of batch.details) observe(details);
-    if (batch.next) {
-      scan = { head, next: batch.next };
-      return false;
-    }
-    leaf = head;
-    scan = undefined;
-    return head === tip;
+    // Use monotonic elapsed time for CPU work, not the ledger clock or a pages-per-tick limit.
+    const deadline = performance.now() + 5;
+    do {
+      const batch = rt.host.customMessageEntries(customType, since, scan?.next ?? head, leaf);
+      for (const details of batch.details) observe(details);
+      if (!awaiting.size) {
+        leaf = tip;
+        scan = undefined;
+        return true;
+      }
+      if (batch.next) scan = { head, next: batch.next };
+      else {
+        leaf = head;
+        scan = undefined;
+        if (!tip || head === tip) return true;
+        head = tip;
+      }
+    } while (performance.now() < deadline);
+    return false;
   }
   registerRenderer(rt);
   rt.host.on("message_end", ({ message }) => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -222,13 +222,18 @@ test("the third wake becomes a note and the bucket refills on runtime time", asy
 test.each([
   ["ordinary-file/child", "ENOTDIR"],
   ["nul\0path", "ERR_INVALID_ARG_VALUE"],
+  [".", "not a regular file"],
+  ["missing-file", undefined],
 ] as const)(
   "an unreadable hand-over (%s) does not suppress this event or the next",
   async (file, code) => {
     writeFileSync(join(dir, "ordinary-file"), "regular file");
     raise("A", "note", { handoverFile: file });
     await Promise.resolve();
-    expect(message().content).toContain(`Hand-over file not readable: ${code}`);
+    if (code === undefined) {
+      expect(message().content).not.toContain("Hand-over file not readable:");
+      expect(message().content).not.toContain("Worker's words (handover):");
+    } else expect(message().content).toContain(`Hand-over file not readable: ${code}`);
     raise("B", "note", { handoverFile: "ordinary-file" });
     await Promise.resolve();
     expect(message(1).content).toContain("Worker's words (handover): regular file");
@@ -278,8 +283,8 @@ test("six escaped blocks cite actual event lines; the rest are counted with the 
   expect(rt.state().advisories["stalled:6"]?.state).toBe("delivered");
 });
 
-function addUnrelatedEntries(timestamp: string) {
-  for (let i = 1; i <= 600; i++)
+function addUnrelatedEntries(timestamp: string, count = 600) {
+  for (let i = 1; i <= count; i++)
     host.entries.push({
       type: "custom_message",
       id: String(i),
@@ -293,7 +298,9 @@ function addUnrelatedEntries(timestamp: string) {
 
 test("history accumulated before a new wake does not delay its second-tick retry", async () => {
   host.idle = false;
-  addUnrelatedEntries(new Date(host.now()).toISOString());
+  addUnrelatedEntries(new Date(host.now()).toISOString(), 5000);
+  const lookup = spyOn(host.ctx.sessionManager, "getEntry");
+  await host.advance(10_000);
   raise("A");
   await Promise.resolve();
   await host.advance(2000);
@@ -301,6 +308,7 @@ test("history accumulated before a new wake does not delay its second-tick retry
     { deliverAs: "aside" },
     { deliverAs: "aside" },
   ]);
+  expect(lookup).not.toHaveBeenCalled();
 });
 
 test("a restarted lead does not retry while recovering a receipt deep in the active branch", async () => {
@@ -324,4 +332,23 @@ test("a restarted lead does not retry while recovering a receipt deep in the act
   await host.advance(6000);
   expect(rt.state().advisories[key]?.state).toBe("delivered");
   expect(host.messages).toEqual([]);
+});
+
+test("a restarted lead retries a lost receipt on time with thousands of intervening entries", async () => {
+  raise("A");
+  await Promise.resolve();
+  await restart();
+  host.idle = false;
+  addUnrelatedEntries(new Date(host.now()).toISOString(), 5000);
+  const index = new Map(host.entries.map((entry) => [entry.id, entry]));
+  spyOn(host.ctx.sessionManager, "getEntry").mockImplementation((id) => index.get(id));
+  // Model elapsed work per page, independent of the machine running the test.
+  let elapsed = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => (elapsed += 0.25));
+  try {
+    await host.advance(2000);
+    expect(host.messages.map((m) => m.options)).toEqual([{ deliverAs: "aside" }]);
+  } finally {
+    clock.mockRestore();
+  }
 });

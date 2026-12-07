@@ -127,6 +127,32 @@ test("the next assistant turn follows a silent move without splitting either log
   expect(host.errors).toEqual([]);
 });
 
+test("a receipt that arrives after a silent move is credited to the moved ledger", async () => {
+  const original = detectors.length;
+  const sessions: Runtime[] = [];
+  detectors.push({ id: "probe", roles: ["lead"], start: (rt) => void sessions.push(rt) });
+  try {
+    const old = join(root, "old"),
+      next = join(root, "new");
+    const host = await start({}, {}, old);
+    sessions[0]?.raise({ name: "signal", subject: "child", class: "wake", payload: {} });
+    await Promise.resolve();
+    const [sent] = host.messages;
+    assert(sent && typeof sent.message === "object");
+    relocate(host, next);
+    await host.emit("message_end", { message: { ...sent.message, role: "custom" } });
+    await host.advance(60_000); // four ticks: an unobserved wake would be sent again on the second
+    expect(host.messages).toHaveLength(1);
+    expect(loadState(join(next, "watchdog"))?.advisories["signal:child"]).toMatchObject({
+      state: "delivered",
+      sends: 1,
+    });
+    expect(host.errors).toEqual([]);
+  } finally {
+    detectors.splice(original);
+  }
+});
+
 test("a dirty tick discovers a move and saves at the renamed path on that tick", async () => {
   const old = join(root, "old"),
     next = join(root, "new");

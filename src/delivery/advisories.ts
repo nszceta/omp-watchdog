@@ -86,11 +86,12 @@ export function startDelivery(rt: Runtime) {
   }
   function observe(details: unknown) {
     const receipt = details as EventDetails | undefined;
-    if (receipt?.log !== log || !Array.isArray(receipt.events)) return;
-    for (const { key, seq, retraction } of receipt.events) {
+    if (!Array.isArray(receipt?.events)) return;
+    for (const { key, seq, ts, retraction } of receipt.events) {
       const a = rt.state().advisories[key];
-      // log + event sequence + retraction bit identify a delivery, including across restart.
-      if (a?.seq !== seq || !awaiting.has(key)) continue;
+      // Key, line and timestamp name one event record wherever the host moves the ledger,
+      // and across a restart; the retraction bit tells its two deliveries apart.
+      if (a?.seq !== seq || a.ts !== ts || !awaiting.has(key)) continue;
       if (retraction ? a.retractionSentAt === undefined : a.deliveredAt !== undefined) continue;
       rt.appendRun({ type: "event_state", key, state: retraction ? "retracted" : "delivered" });
     }

@@ -5,8 +5,9 @@ import type { Runtime } from "../runtime.ts";
 
 export const customType = "omp-watchdog.event";
 export interface EventDetails {
+  /** Where the ledger was when the message was sent. The host can move it later. */
   log: string;
-  events: { key: string; seq: number; retraction: boolean; payload: object }[];
+  events: { key: string; seq: number; ts: number; retraction: boolean; payload: object }[];
 }
 
 function xml(value: string) {
@@ -57,9 +58,10 @@ export function send(rt: Runtime, log: string, events: Advisory[], channel: "wak
   if (events.length > 6) blocks.push(`${events.length - 6} more: ${xml(log)}`);
   const details: EventDetails = {
     log,
-    events: events.map(({ key, seq, state, payload }) => ({
+    events: events.map(({ key, seq, ts, state, payload }) => ({
       key,
       seq,
+      ts,
       retraction: state === "cleared",
       payload,
     })),

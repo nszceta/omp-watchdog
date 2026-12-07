@@ -110,12 +110,23 @@ test("the current lead root is scanned even after the recorded worktree disappea
   host.cwd = join(root, "moved");
   mkdirSync(host.cwd);
   rmSync(repo, { recursive: true });
-  await host.advance(15000); // neither directory is a repository now
-  git(host.cwd, "init", "-qb", "topic");
-  const first = commit(host.cwd, "initial");
-  await host.advance(15000);
-  const second = commit(host.cwd, "later");
-  await host.advance(15000);
+  // The daemon itself may have been started in yet another, now removed root.
+  const originalCwd = process.cwd();
+  const vanished = join(root, "vanished");
+  mkdirSync(vanished);
+  let first: string, second: string;
+  try {
+    process.chdir(vanished);
+    rmSync(vanished, { recursive: true });
+    await host.advance(15000); // neither tracked directory is a repository now
+    git(host.cwd, "init", "-qb", "topic");
+    first = commit(host.cwd, "initial");
+    await host.advance(15000);
+    second = commit(host.cwd, "later");
+    await host.advance(15000);
+  } finally {
+    process.chdir(originalCwd);
+  }
   expect(tips().filter((t) => t.worktree === host.cwd)).toMatchObject([
     { ref, from: first, to: first },
     { ref, from: first, to: second },
@@ -166,4 +177,39 @@ test("a git result arriving after session switch belongs to neither ledger", asy
   expect(tips()).toEqual([]);
   const records = readFrom(join(next, "watchdog", "run.jsonl"), 0).records;
   expect(records.filter((r) => r.type === "tip")).toEqual([]);
+});
+
+test("relocating below a repository resolves its root once for subsequent ticks", async () => {
+  await host.emit("session_shutdown");
+  expect(host.errors).toEqual([]);
+  let lookups = 0;
+  detectors.push({
+    id: "count-git-root-lookups",
+    roles: ["lead"],
+    start(rt) {
+      const git = rt.git;
+      rt.git = (cwd, args) => {
+        if (args.includes("rev-parse")) lookups++;
+        return git(cwd, args);
+      };
+    },
+  });
+  try {
+    await start();
+  } finally {
+    detectors.pop();
+  }
+  const moved = join(root, "elsewhere");
+  host.cwd = join(moved, "subdirectory");
+  mkdirSync(host.cwd, { recursive: true });
+  git(moved, "init", "-qb", "topic");
+  const first = commit(moved, "baseline");
+  await host.advance(15000);
+  const second = commit(moved, "change");
+  await host.advance(30000);
+  expect(tips().filter((t) => t.worktree === moved)).toMatchObject([
+    { ref, from: first, to: first },
+    { ref, from: first, to: second },
+  ]);
+  expect(lookups).toBe(1);
 });

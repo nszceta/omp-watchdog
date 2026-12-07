@@ -17,6 +17,7 @@ export function startDelivery(rt: Runtime) {
   const awaiting = new Set<string>();
   const turnAfterNote = new Map<string, number>();
   let leaf: string | undefined;
+  let scan: { head: string; next: string } | undefined;
   function classify(a: Advisory) {
     // Inline and ledger facts are already reported elsewhere. Never enqueue, retry or retract them.
     const message = a.class === "wake" || a.class === "note";
@@ -41,6 +42,7 @@ export function startDelivery(rt: Runtime) {
   function dispatch(keys: Iterable<string>) {
     const notes: Advisory[] = [],
       wakes: Advisory[] = [];
+    let freshWakeAllowed: boolean | undefined;
     for (const key of keys) {
       const a = rt.state().advisories[key];
       if (!a || a.class === "inline" || a.class === "ledger") continue;
@@ -51,18 +53,19 @@ export function startDelivery(rt: Runtime) {
         if (since === undefined || tick(rt.now()) - tick(since) < 2) continue;
         // Never turn a withheld wake into a second triggerTurn.
         (note || rt.host.isIdle() ? notes : wakes).push(a);
-      } else if (a.state === "raised") (a.class === "wake" ? wakes : notes).push(a);
-      else if (
+      } else if (a.state === "raised") {
+        if (a.class === "wake") {
+          freshWakeAllowed ??= takeWake(rt.now(), rt.state().policy);
+          (freshWakeAllowed ? wakes : notes).push(a);
+        } else notes.push(a);
+      } else if (
         a.state === "cleared" &&
         a.deliveredAt !== undefined &&
         a.retractionSentAt === undefined
       )
         notes.push(a);
     }
-    if (wakes.length) {
-      if (takeWake(rt.now(), rt.state().policy)) send(rt, log, wakes, "wake");
-      else for (const a of wakes) notes.push(a);
-    }
+    if (wakes.length) send(rt, log, wakes, "wake");
     if (notes.length) send(rt, log, notes, "note");
   }
   let scheduled = false;
@@ -88,16 +91,25 @@ export function startDelivery(rt: Runtime) {
     }
   }
   function observeEntries() {
-    if (!awaiting.size) return;
+    if (!awaiting.size) return true;
+    const tip = rt.host.sessionLeafId();
+    const head = scan?.head ?? tip;
+    if (!head || head === leaf) return true;
     let since = Infinity;
     for (const key of awaiting) {
       const a = rt.state().advisories[key];
       // A custom entry keeps the message timestamp, which may precede the sent record.
       if (a) since = Math.min(since, a.ts);
     }
-    const batch = rt.host.customMessageEntries(customType, since, leaf);
-    leaf = batch.leaf;
+    const batch = rt.host.customMessageEntries(customType, since, scan?.next ?? head, leaf);
     for (const details of batch.details) observe(details);
+    if (batch.next) {
+      scan = { head, next: batch.next };
+      return false;
+    }
+    leaf = head;
+    scan = undefined;
+    return head === tip;
   }
   registerRenderer(rt);
   rt.host.on("message_end", ({ message }) => {
@@ -121,9 +133,10 @@ export function startDelivery(rt: Runtime) {
     schedule();
   });
   for (const a of Object.values(rt.state().advisories)) classify(a);
+  if (!awaiting.size) leaf = rt.host.sessionLeafId();
   schedule();
   rt.every(policy.tickSeconds, () => {
-    observeEntries();
-    dispatch(awaiting);
+    // A receipt may still be on an older page (or newly appended above our scan head).
+    if (observeEntries()) dispatch(awaiting);
   });
 }

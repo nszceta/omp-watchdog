@@ -10,37 +10,35 @@ export interface EventDetails {
 }
 
 function xml(value: string) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+function attribute(value: string) {
+  return xml(value).replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
 function workerText(value: string) {
   // Count Unicode characters, not UTF-16 code units. Look at no more than 600 surrogate pairs.
   return xml([...value.slice(0, 1200)].slice(0, 600).join(""));
 }
 function excerpt(path: string) {
-  let fd: number;
+  let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  try {
-    if (!fstatSync(fd).isFile()) return;
+    if (!fstatSync(fd).isFile()) return "Hand-over file not readable: not a regular file";
     const bytes = Buffer.allocUnsafe(600 * 4);
     const n = readSync(fd, bytes, 0, bytes.length, 0);
-    return workerText(bytes.toString("utf8", 0, n));
+    return `Worker's words (handover): ${workerText(bytes.toString("utf8", 0, n))}`;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT") return;
+    if (!code) throw error;
+    return `Hand-over file not readable: ${xml(code)}`;
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
 }
 function block(rt: Runtime, a: Advisory, log: string) {
   // The writer numbers physical lines from 1; readFrom rejects sequence gaps.
-  const attributes = `event="${xml(a.name)}" key="${xml(a.key)}" evidence="${xml(log)}:${a.seq}"`;
+  const attributes = `event="${attribute(a.name)}" key="${attribute(a.key)}" evidence="${attribute(log)}:${a.seq}"`;
   if (a.state === "cleared") return `<watchdog ${attributes}>retracted</watchdog>`;
   const { handoverFile, summary, path, line, ...facts } = a.payload as Record<string, unknown>;
   const body = [xml(JSON.stringify(facts))];
@@ -49,7 +47,7 @@ function block(rt: Runtime, a: Advisory, log: string) {
   if (typeof handoverFile === "string") {
     const worker = typeof facts.agentId === "string" ? rt.state().agents[facts.agentId] : undefined;
     const text = excerpt(resolve(worker?.worktree ?? worker?.session?.cwd ?? rt.cwd, handoverFile));
-    if (text !== undefined) body.push(`Worker's words (handover): ${text}`);
+    if (text !== undefined) body.push(text);
   }
   return `<watchdog ${attributes}>\n${body.join("\n")}\n</watchdog>`;
 }

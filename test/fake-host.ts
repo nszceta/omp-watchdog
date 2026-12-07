@@ -5,6 +5,8 @@ export type FakeHandler = (event: { type: string }, ctx: ExtensionContext) => un
 export type FakeBusListener = (data: unknown) => void;
 export type FakeTool = Parameters<ExtensionAPI["registerTool"]>[0];
 export type FakeCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
+/** The context a command handler takes; it is also an `ExtensionContext`, which tools and events take. */
+export type FakeContext = Parameters<FakeCommand["handler"]>[1];
 
 export interface FakeTimer {
   readonly kind: "interval" | "timeout";
@@ -27,7 +29,7 @@ export interface FakeHostOptions {
  */
 export interface FakeHost {
   readonly pi: ExtensionAPI;
-  readonly ctx: ExtensionContext;
+  readonly ctx: FakeContext;
 
   /** `ctx.agent`. */
   agent: FakeAgent;
@@ -148,7 +150,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
 
   const host: FakeHost = {
     pi: pi as unknown as ExtensionAPI,
-    ctx: ctx as unknown as ExtensionContext,
+    ctx: ctx as unknown as FakeContext,
     agent: { kind: "main", id: "Main", name: "main", depth: 0, ...options.agent },
     idle: true,
     sessionFile: undefined,

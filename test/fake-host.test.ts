@@ -83,7 +83,13 @@ test("calls to the recorded host surfaces are kept in order", async () => {
   host.pi.sendMessage({ customType: "x", content: "a", display: true }, { deliverAs: "nextTurn" });
   await host.pi.sendUserMessage("b", { deliverAs: "steer" });
   await host.pi.setActiveTools(["read"]);
-  host.pi.registerCommand("watchdog", { handler: async () => {} });
+  const commandCalls: string[] = [];
+  host.pi.registerCommand("watchdog", {
+    handler: async (args, ctx) => {
+      commandCalls.push(`${args} from ${ctx.agent.id}`);
+    },
+  });
+  await host.commands.get("watchdog")?.handler("doctor", host.ctx);
 
   expect(host.messages).toEqual([
     {
@@ -93,5 +99,5 @@ test("calls to the recorded host surfaces are kept in order", async () => {
   ]);
   expect(host.userMessages).toEqual([{ content: "b", options: { deliverAs: "steer" } }]);
   expect(host.activeTools).toEqual([["read"]]);
-  expect([...host.commands.keys()]).toEqual(["watchdog"]);
+  expect(commandCalls).toEqual(["doctor from Main"]);
 });

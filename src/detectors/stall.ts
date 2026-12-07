@@ -5,11 +5,13 @@ export const stall: Detector = {
   id: "stall",
   roles: ["lead"],
   start(rt) {
+    rt.clear(`stalled:${rt.agentId}`);
     rt.every(rt.state().policy.tickSeconds, () => {
       const { agents, advisories, policy } = rt.state();
       const now = rt.now();
       const threshold = policy.stallMinutes * 60_000;
       for (const agent of Object.values(agents)) {
+        if (agent.id === rt.agentId) continue;
         const key = `stalled:${agent.id}`;
         let at = agent.lastActivityAt;
         if (agent.state === "running" && now - at >= threshold) {

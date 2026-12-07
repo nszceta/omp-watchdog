@@ -17,7 +17,6 @@ async function start(now?: number) {
     now: host.now,
   })(host.pi);
   await host.emit("session_start");
-  await host.emit("agent_end");
 }
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "watchdog-stall-"));
@@ -102,4 +101,36 @@ test("restart preserves an open stall and recognizes activity written while offl
   await host.advance(minute);
   expect(clears()).toHaveLength(1);
   expect(stalls()).toMatchObject([{ payload: { minutes: 2 } }, { payload: { minutes: 3 } }]);
+});
+
+test("the lead is not woken by its own long-running tool", async () => {
+  await host.emit("agent_start");
+  await host.emit("tool_call", {
+    toolName: "bash",
+    toolCallId: "build",
+    input: { command: "build" },
+  });
+  await host.advance(3 * minute);
+  expect(stalls()).toEqual([]);
+  expect(host.messages).toEqual([]);
+});
+
+test("startup clears a self-stall left open by an earlier lead", async () => {
+  await host.emit("session_shutdown");
+  expect(host.errors).toEqual([]);
+  const key = `stalled:${host.agent.id}`;
+  const log = openLog(join(root, "watchdog", "run.jsonl"), host.now);
+  log.append({
+    type: "event",
+    name: "stalled",
+    key,
+    class: "wake",
+    payload: { agentId: host.agent.id, minutes: 2 },
+  });
+  log.append({ type: "event_state", key, state: "sent", channel: "wake" });
+  await start(host.now() + minute);
+  expect(records()).toContainEqual(
+    expect.objectContaining({ type: "event_state", key, state: "cleared" }),
+  );
+  expect(host.messages).toEqual([]);
 });

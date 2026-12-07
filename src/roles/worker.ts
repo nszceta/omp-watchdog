@@ -2,7 +2,13 @@ import { readHostBudgetSettings } from "../host/capabilities.ts";
 import type { Fact } from "../ledger/records.ts";
 import type { Runtime } from "../runtime.ts";
 
-export async function startWorker(rt: Runtime, readBudgets = readHostBudgetSettings) {
+export interface WorkerState {
+  requests: number;
+  toolCalls: number;
+  stop?: Pick<Fact<"settled">, "stopReason" | "stopDetailsType" | "errorMessage">;
+}
+
+async function reportSession(rt: Runtime, readBudgets: typeof readHostBudgetSettings) {
   const { host } = rt;
   const { kind, name, depth, parentId } = host.agent;
   const init = kind === "sub" ? host.sessionInit() : undefined;
@@ -51,29 +57,37 @@ export async function startWorker(rt: Runtime, readBudgets = readHostBudgetSetti
     ...(branch && branch !== "HEAD" && { branch }),
     ...(init?.isolated !== undefined && { isolated: init.isolated }),
   });
-  let requests = 0,
-    toolCalls = 0;
-  let stop: Pick<Fact<"settled">, "stopReason" | "stopDetailsType" | "errorMessage"> | undefined;
+}
+
+export async function startWorker(
+  rt: Runtime,
+  readBudgets = readHostBudgetSettings,
+  previous?: WorkerState,
+) {
+  const { host } = rt;
+  // A second session record would revive a settled agent in the reducer.
+  if (!previous) await reportSession(rt, readBudgets);
+  const state: WorkerState = previous ?? { requests: 0, toolCalls: 0 };
   host.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     let calls = 0;
     for (const block of message.content) if (block.type === "toolCall") calls++;
-    toolCalls += calls;
+    state.toolCalls += calls;
     const stopDetailsType = message.stopDetails?.type;
     const common = { stopReason: message.stopReason, ...(stopDetailsType && { stopDetailsType }) };
-    stop = {
+    state.stop = {
       ...common,
       ...(message.errorMessage && { errorMessage: message.errorMessage.slice(0, 300) }),
     };
-    rt.appendAgent({ type: "request", n: ++requests, ...common, toolCalls: calls });
+    rt.appendAgent({ type: "request", n: ++state.requests, ...common, toolCalls: calls });
   });
   host.on("agent_end", (event) => {
     if (event.willContinue) return;
     rt.appendAgent({
       type: "settled",
-      ...(stop ?? { stopReason: "stop" }),
-      requests,
-      toolCalls,
+      ...(state.stop ?? { stopReason: "stop" }),
+      requests: state.requests,
+      toolCalls: state.toolCalls,
       awaitingAsyncWork: event.awaitingAsyncWork ?? false,
     });
   });
@@ -97,4 +111,5 @@ export async function startWorker(rt: Runtime, readBudgets = readHostBudgetSetti
       if (typeof path === "string")
         rt.appendAgent({ type: "write", tool: toolName, toolCallId, path });
   });
+  return state;
 }

@@ -37,6 +37,9 @@ export interface FakeHost {
   agent: FakeAgent;
   /** `ctx.isIdle()`. */
   idle: boolean;
+  /** `ctx.sessionManager.getCwd()`. */
+  cwd: string;
+  sessionId?: string;
   /** `ctx.sessionManager.getSessionFile()`. */
   sessionFile: string | undefined;
   /** `ctx.sessionManager.getArtifactsDir()`. */
@@ -152,8 +155,9 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     isIdle: () => host.idle,
     sessionManager: {
+      getCwd: () => host.cwd,
       getHeader: () => ({ parentSession: host.parentSession }),
-      getSessionId: () => host.sessionFile ?? "fake-session",
+      getSessionId: () => host.sessionId ?? host.sessionFile ?? "fake-session",
       getEntries: () =>
         options.sessionInit ? [{ type: "session_init", ...options.sessionInit }] : [],
       getSessionFile: () => host.sessionFile,
@@ -174,6 +178,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     ctx: ctx as unknown as FakeContext,
     agent: { kind: "main", id: "Main", name: "main", depth: 0, ...options.agent },
     idle: true,
+    cwd: ctx.cwd,
     sessionFile: undefined,
     artifactsDir: null,
     errors: [],

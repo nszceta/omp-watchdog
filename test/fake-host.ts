@@ -19,6 +19,8 @@ export interface FakeTimer {
 export interface FakeHostOptions {
   agent?: Partial<FakeAgent>;
   cwd?: string;
+  sessionInit?: { agent?: string; isolated?: boolean };
+  model?: { provider: string; id: string };
   /** Start of the fake clock, in epoch milliseconds. */
   now?: number;
 }
@@ -130,11 +132,16 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const ctx = {
     cwd: options.cwd ?? process.cwd(),
     hasUI: false,
+    model: options.model,
     get agent() {
       return host.agent;
     },
     isIdle: () => host.idle,
     sessionManager: {
+      getHeader: () => null,
+      getSessionId: () => "fake-session",
+      getEntries: () =>
+        options.sessionInit ? [{ type: "session_init", ...options.sessionInit }] : [],
       getSessionFile: () => host.sessionFile,
       getArtifactsDir: () => host.artifactsDir,
     },

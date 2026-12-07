@@ -1,9 +1,7 @@
 // biome-ignore-all lint/suspicious/noConfusingVoidType: The runtime contract accepts callbacks that return no value.
+import type { Host } from "./host/host.ts";
 import type { AgentRecordInput, LedgerRecord, RunRecordInput } from "./ledger/records.ts";
 import type { LedgerState } from "./ledger/reducer.ts";
-
-// The host adapter supplies this type when it is introduced. No host dependency in the ledger.
-type Host = unknown;
 
 export type Role = "lead" | "worker";
 export interface ToolCallFact {

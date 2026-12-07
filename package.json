@@ -13,6 +13,7 @@
   "exports": "./src/index.ts",
   "scripts": {
     "test": "bun test",
+    "smoke": "bun scripts/smoke.ts",
     "smoke:host": "bun scripts/host-contract.ts",
     "typecheck": "tsc --noEmit",
     "check": "biome check .",

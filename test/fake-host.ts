@@ -19,6 +19,8 @@ export interface FakeTimer {
 export interface FakeHostOptions {
   agent?: Partial<FakeAgent>;
   cwd?: string;
+  sessionInit?: { agent?: string; isolated?: boolean };
+  model?: { provider: string; id: string };
   /** Start of the fake clock, in epoch milliseconds. */
   now?: number;
 }
@@ -39,6 +41,9 @@ export interface FakeHost {
   sessionFile: string | undefined;
   /** `ctx.sessionManager.getArtifactsDir()`. */
   artifactsDir: string | null;
+  parentSession?: string;
+  readonly errors: Array<{ message: string; details: unknown }>;
+  readonly renderers: Map<string, Parameters<ExtensionAPI["registerMessageRenderer"]>[1]>;
 
   /** Handlers registered with `pi.on`, by event name. */
   readonly handlers: Map<string, FakeHandler[]>;
@@ -65,7 +70,7 @@ export interface FakeHost {
    * Run the `pi.on` handlers of `event` in registration order with `{ type: event, ...payload }`
    * and `ctx`, awaiting each; returns their results.
    */
-  emit(event: string, payload?: object): Promise<unknown[]>;
+  emit(event: string, payload?: object, agent?: FakeAgent): Promise<unknown[]>;
   /** Move the fake clock forward, running each due timer in time order and awaiting it. */
   advance(ms: number): Promise<void>;
 }
@@ -91,6 +96,17 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   };
 
   const pi = {
+    logger: {
+      error(message: string, details: unknown) {
+        host.errors.push({ message, details });
+      },
+    },
+    registerMessageRenderer(
+      name: string,
+      renderer: Parameters<ExtensionAPI["registerMessageRenderer"]>[1],
+    ) {
+      host.renderers.set(name, renderer);
+    },
     on(event: string, handler: FakeHandler) {
       const list = host.handlers.get(event) ?? [];
       list.push(handler);
@@ -130,11 +146,16 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const ctx = {
     cwd: options.cwd ?? process.cwd(),
     hasUI: false,
+    model: options.model,
     get agent() {
       return host.agent;
     },
     isIdle: () => host.idle,
     sessionManager: {
+      getHeader: () => ({ parentSession: host.parentSession }),
+      getSessionId: () => host.sessionFile ?? "fake-session",
+      getEntries: () =>
+        options.sessionInit ? [{ type: "session_init", ...options.sessionInit }] : [],
       getSessionFile: () => host.sessionFile,
       getArtifactsDir: () => host.artifactsDir,
     },
@@ -155,6 +176,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     idle: true,
     sessionFile: undefined,
     artifactsDir: null,
+    errors: [],
+    renderers: new Map(),
     handlers: new Map(),
     busListeners: new Map(),
     messages: [],
@@ -165,10 +188,11 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     timers: [],
     intervalsCreated: 0,
     now: () => clock,
-    async emit(event, payload = {}) {
+    async emit(event, payload = {}, agent) {
+      const ctx = agent ? { ...host.ctx, agent } : host.ctx;
       const results: unknown[] = [];
       for (const handler of [...(host.handlers.get(event) ?? [])]) {
-        results.push(await handler({ ...payload, type: event }, host.ctx));
+        results.push(await handler({ ...payload, type: event }, ctx));
       }
       return results;
     },

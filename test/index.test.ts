@@ -14,7 +14,7 @@ test("the advisor gets no role", () => {
   expect(pickRole({ kind: "sub", id: "advisor" })).toBeNull();
 });
 
-test("the factory is inert: it only listens for session_start", async () => {
+test("the factory stays inert for sessions without an artefacts directory", async () => {
   const host = createFakeHost();
   await watchdog(host.pi);
   expect([...host.handlers.keys()]).toEqual(["session_start"]);

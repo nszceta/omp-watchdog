@@ -1,0 +1,307 @@
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
+import type {
+  SubagentLifecyclePayload,
+  SubagentProgressPayload,
+} from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
+import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+
+export type { TaskToolDetails };
+
+type BusFrames = {
+  "task:subagent:lifecycle": SubagentLifecyclePayload;
+  "task:subagent:progress": SubagentProgressPayload;
+};
+export interface Host
+  extends Pick<
+    ExtensionAPI,
+    | "on"
+    | "sendMessage"
+    | "sendUserMessage"
+    | "registerTool"
+    | "registerCommand"
+    | "registerMessageRenderer"
+    | "setActiveTools"
+    | "getActiveTools"
+  > {
+  events: {
+    on<K extends keyof BusFrames>(channel: K, fn: (data: BusFrames[K]) => void): () => void;
+    on(channel: string, fn: (data: unknown) => void): () => void;
+    emit(channel: string, data: unknown): void;
+  };
+  readonly agent: ExtensionContext["agent"];
+  readonly cwd: string;
+  readonly model: string;
+  readonly sessionFile: string | undefined;
+  readonly artifactsDir: string | null;
+  readonly sessionId: string;
+  readonly parentSession: string | undefined;
+  readonly active: boolean;
+  onDispose(fn: () => void): void;
+  sessionInit(): { agent?: string; isolated?: boolean } | undefined;
+  isIdle(): boolean;
+  interval(fn: () => void, ms: number): () => void;
+  report(label: string, error: unknown): void;
+}
+
+// A failing subscription/writer is disabled for this session. Independent ones keep running.
+export function guarded<A extends unknown[], R>(
+  report: Host["report"],
+  label: string,
+  fn: (...args: A) => R,
+): (...args: A) => (R extends Promise<infer Value> ? Promise<Value | undefined> : R) | undefined;
+export function guarded<A extends unknown[], R>(
+  report: Host["report"],
+  label: string,
+  fn: (...args: A) => R,
+) {
+  let failed = false;
+  const fail = (error: unknown) => {
+    if (!failed) {
+      failed = true;
+      report(label, error);
+    }
+  };
+  return (...args: A) => {
+    if (failed) return;
+    try {
+      const result = fn(...args);
+      return result instanceof Promise ? result.catch(fail) : result;
+    } catch (error) {
+      fail(error);
+    }
+  };
+}
+
+// An omp tool adapter and a command's UI entry can outlive a session. Install
+// their callbacks once; replace the target, not the registration, on a switch.
+function registrations(pi: ExtensionAPI, report: Host["report"]) {
+  const slots = new Map<string, { target: unknown }>();
+  function bind<T>(key: string, target: T, install: (current: () => T | undefined) => void) {
+    const existing = slots.get(key);
+    if (existing) {
+      existing.target = target;
+      return;
+    }
+    const slot = { target: target as unknown };
+    // For a given registration name the detector owns one schema/callback type.
+    install(() => slot.target as T | undefined);
+    slots.set(key, slot);
+  }
+  const registerTool: Host["registerTool"] = (tool) => {
+    const key = `tool:${tool.name}`;
+    const callbacks = {
+      execute: tool.execute.bind(tool),
+      renderCall: tool.renderCall && guarded(report, key, tool.renderCall),
+      renderResult: tool.renderResult && guarded(report, key, tool.renderResult),
+      onSession: tool.onSession && guarded(report, key, tool.onSession),
+      shellEnv: tool.shellEnv && guarded(report, key, tool.shellEnv),
+      approvalCacheTargets:
+        tool.approvalCacheTargets && guarded(report, key, tool.approvalCacheTargets),
+    };
+    bind(key, callbacks, (get) => {
+      const definition: typeof tool = {
+        ...tool,
+        execute: async (...args) =>
+          get()?.execute(...args) ?? {
+            isError: true,
+            content: [{ type: "text", text: "Watchdog tool is unavailable in this session." }],
+          },
+        ...(tool.renderCall && { renderCall: (...args) => get()?.renderCall?.(...args) }),
+        ...(tool.renderResult && { renderResult: (...args) => get()?.renderResult?.(...args) }),
+        ...(tool.onSession && { onSession: (...args) => get()?.onSession?.(...args) }),
+        ...(tool.shellEnv && { shellEnv: (...args) => get()?.shellEnv?.(...args) }),
+        ...(tool.approvalCacheTargets && {
+          approvalCacheTargets: (...args) => get()?.approvalCacheTargets?.(...args),
+        }),
+      };
+      pi.registerTool(definition);
+    });
+  };
+  const registerCommand: Host["registerCommand"] = (name, command) => {
+    const key = `command:${name}`;
+    bind(
+      key,
+      {
+        handler: command.handler.bind(command),
+        complete:
+          command.getArgumentCompletions && guarded(report, key, command.getArgumentCompletions),
+      },
+      (get) =>
+        pi.registerCommand(name, {
+          ...command,
+          handler: async (...args) => {
+            await get()?.handler(...args);
+          },
+          ...(command.getArgumentCompletions && {
+            getArgumentCompletions: (prefix) => get()?.complete?.(prefix) ?? null,
+          }),
+        }),
+    );
+  };
+  const registerMessageRenderer: Host["registerMessageRenderer"] = (name, renderer) => {
+    const key = `renderer:${name}`;
+    bind(key, guarded(report, key, renderer), (get) =>
+      pi.registerMessageRenderer(name, (...args: Parameters<typeof renderer>) => get()?.(...args)),
+    );
+  };
+  return {
+    registerTool,
+    registerCommand,
+    registerMessageRenderer,
+    clear() {
+      for (const slot of slots.values()) slot.target = undefined;
+    },
+  };
+}
+
+type Handler = (event: never, ctx: ExtensionContext) => unknown;
+type Forward = (name: string, fn: Handler) => void;
+
+export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionFactory {
+  return (pi) => {
+    const report: Host["report"] = (label, error) =>
+      pi.logger?.error(`[watchdog] ${label}`, { error: String(error) });
+    const names = registrations(pi, report);
+    const installed = new Set<string>();
+    let scope:
+      | { agentId: string; dir: string | null; handlers: Map<string, Handler[]>; dispose(): void }
+      | undefined;
+    // A transition awaits settings and git. Serialize transitions so a second
+    // switch cannot install a role while the first is still starting.
+    let transition = Promise.resolve();
+    function install(name: string) {
+      if (installed.has(name)) return;
+      installed.add(name);
+      (pi.on as Forward)(
+        name,
+        guarded(report, name, async (event, ctx) => {
+          if (scope && ctx.agent.id !== scope.agentId) return;
+          if (
+            name === "session_start" ||
+            name === "session_switch" ||
+            name === "session_branch" ||
+            name === "session_tree" ||
+            name === "session_shutdown"
+          ) {
+            transition = transition
+              .then(async () => {
+                if (name === "session_shutdown") {
+                  try {
+                    await dispatch(name, event, ctx);
+                  } finally {
+                    dispose();
+                  }
+                  return;
+                }
+                const dir = ctx.sessionManager.getArtifactsDir();
+                if (!scope || dir !== scope.dir) {
+                  dispose();
+                  await activate(dir, ctx);
+                }
+                await dispatch(name, event, ctx);
+              })
+              .catch((error) => report(name, error));
+            return transition;
+          }
+          return dispatch(name, event, ctx);
+        }),
+      );
+    }
+    async function dispatch(name: string, event: never, ctx: ExtensionContext) {
+      let result: unknown;
+      const handlers = scope?.handlers.get(name);
+      if (handlers)
+        for (const fn of handlers) {
+          const next = await fn(event, ctx);
+          if (next !== undefined) result = next;
+        }
+      return result;
+    }
+    function dispose() {
+      if (!scope) return;
+      scope.dispose();
+      scope = undefined;
+      names.clear();
+    }
+    async function activate(dir: string | null, ctx: ExtensionContext) {
+      for (const name of ["session_switch", "session_branch", "session_tree", "session_shutdown"])
+        install(name);
+      const { agent, sessionManager: sm } = ctx;
+      const handlers = new Map<string, Handler[]>();
+      const cleanup = new Set<() => void>();
+      let active = true;
+      function track(fn: () => void) {
+        const stop = () => {
+          if (cleanup.delete(stop)) fn();
+        };
+        cleanup.add(stop);
+        return stop;
+      }
+      scope = {
+        agentId: agent.id,
+        dir,
+        handlers,
+        dispose() {
+          // Last installed, first stopped; the final ledger flush was installed first.
+          for (const stop of [...cleanup].reverse()) guarded(report, "session cleanup", stop)();
+          active = false;
+        },
+      };
+      const on: Forward = (name, fn) => {
+        install(name);
+        const list = handlers.get(name);
+        const handler = guarded(report, name, fn);
+        if (list) list.push(handler);
+        else handlers.set(name, [handler]);
+      };
+      await start({
+        agent,
+        cwd: ctx.cwd,
+        report,
+        on: on as Host["on"],
+        artifactsDir: dir,
+        get active() {
+          return active;
+        },
+        onDispose(fn) {
+          cleanup.add(fn);
+        },
+        get model() {
+          return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+        },
+        sessionFile: sm.getSessionFile(),
+        get sessionId() {
+          return sm.getSessionId();
+        },
+        get parentSession() {
+          return sm.getHeader()?.parentSession;
+        },
+        sessionInit: () => sm.getEntries().findLast((e) => e.type === "session_init"),
+        isIdle: () => ctx.isIdle(),
+        events: {
+          on: (channel: string, fn: (data: never) => void) =>
+            track(pi.events.on(channel, guarded(report, channel, fn) as (data: unknown) => void)),
+          emit: pi.events.emit,
+        },
+        sendMessage: pi.sendMessage,
+        sendUserMessage: pi.sendUserMessage,
+        registerTool: names.registerTool,
+        registerCommand: names.registerCommand,
+        registerMessageRenderer: names.registerMessageRenderer,
+        setActiveTools: pi.setActiveTools,
+        getActiveTools: pi.getActiveTools,
+        interval(fn, ms) {
+          const timer = ctx.setInterval(guarded(report, "tick", fn), ms);
+          return track(() => ctx.clearTimer(timer));
+        },
+      });
+    }
+    install("session_start");
+  };
+}
+
+export async function readSettings(cwd: string) {
+  // The standalone CLI resolves its SDK subpaths asynchronously.
+  const { getPluginSettings } = await import("@oh-my-pi/pi-coding-agent/extensibility/plugins");
+  return getPluginSettings("omp-watchdog", cwd);
+}

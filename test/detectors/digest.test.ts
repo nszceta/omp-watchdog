@@ -54,7 +54,20 @@ function compaction(id: string, parentId: string | null = null) {
     tokensBefore: 500,
   } as const;
 }
-const turn = async () => (await host.emit("before_agent_start")).filter(Boolean);
+const prepare = async () => (await host.emit("before_agent_start")).filter(Boolean);
+async function publish(results: unknown[]) {
+  for (const result of results) {
+    if (result && typeof result === "object" && "message" in result)
+      await host.emit("message_start", {
+        message: { ...(result.message as object), role: "custom" },
+      });
+  }
+}
+async function turn() {
+  const results = await prepare();
+  await publish(results);
+  return results;
+}
 const records = () =>
   readFrom(join(dir, "run.jsonl"), 0).records.filter((r) => r.type === "digest");
 const hidden = {
@@ -87,6 +100,33 @@ test("summary context and one hidden next-turn message cover a successful compac
   ]);
   expect(records()).toMatchObject([{ compactionId: "summary", via: "compact" }]);
   expect(await turn()).toEqual([]);
+});
+test("a retried preparation records only the digest the host publishes", async () => {
+  seed();
+  host.entries.push(compaction("retry"));
+  expect(await prepare()).toMatchObject([{ message: hidden }]); // Discarded policy attempt.
+  expect(records()).toEqual([]);
+  const accepted = await prepare();
+  expect(accepted).toMatchObject([{ message: hidden }]);
+  expect(records()).toEqual([]);
+  await publish(accepted);
+  expect(records()).toMatchObject([{ compactionId: "retry", via: "start" }]);
+  expect(await turn()).toEqual([]);
+});
+test("discarded context cannot commit on an unrelated turn or a different boundary", async () => {
+  seed();
+  const original = compaction("cancelled");
+  host.entries.push(original);
+  const discarded = await prepare();
+  expect(discarded).toMatchObject([{ message: hidden }]);
+  await host.emit("agent_start"); // An unrelated continuation, no accepted digest.
+  expect(records()).toEqual([]);
+  host.entries.push(compaction("other"));
+  await publish(discarded);
+  expect(records()).toEqual([]);
+  host.entries.push(original);
+  expect(await turn()).toMatchObject([{ message: hidden }]);
+  expect(records()).toMatchObject([{ compactionId: "cancelled", via: "start" }]);
 });
 test("resume injects once on this branch, including reset, and remembers both across restart", async () => {
   seed();

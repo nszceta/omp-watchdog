@@ -48,19 +48,37 @@ export const digest: Detector = {
       // No boundary entry exists yet. A failed/cancelled attempt records nothing.
       if (lines.length) return { context: lines };
     });
+    let pending: string | undefined;
     rt.host.on("session_compact", ({ compactionEntry: { id } }) => {
       const payload = message(id);
       if (!payload) return;
       rt.host.sendMessage(payload, { deliverAs: "nextTurn" });
       rt.appendRun({ type: "digest", compactionId: id, via: "compact" });
+      if (pending === id) pending = undefined;
     });
     rt.host.on("before_agent_start", () => {
+      pending = undefined;
       const id = rt.host.sessionBoundaryId();
       if (!id) return;
       const payload = message(id);
       if (!payload) return;
-      rt.appendRun({ type: "digest", compactionId: id, via: "start" });
-      return { message: payload };
+      pending = id;
+      return { message: { ...payload, details: id } };
+    });
+    // Preparation may retry or be cancelled. Record the matching input only
+    // once the host publishes it, not merely because an agent loop started.
+    rt.host.on("message_start", ({ message }) => {
+      if (
+        pending === undefined ||
+        message.role !== "custom" ||
+        message.customType !== "omp-watchdog.digest" ||
+        message.details !== pending
+      )
+        return;
+      const id = pending;
+      pending = undefined;
+      if (rt.host.sessionBoundaryId() === id)
+        rt.appendRun({ type: "digest", compactionId: id, via: "start" });
     });
   },
 };

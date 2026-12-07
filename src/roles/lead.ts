@@ -20,6 +20,7 @@ export function leadLedger(
   dir: string,
   policy: RunPolicy,
   now: Runtime["now"],
+  refresh: () => Promise<Runtime | undefined> | undefined,
 ): LeadLedger {
   const agents = join(dir, "agents");
   mkdirSync(agents, { recursive: true });
@@ -102,7 +103,7 @@ export function leadLedger(
   scan();
   let writer: { append(input: RunRecordInput): unknown } | undefined;
   const appendRun = guarded(host.report, "write run.jsonl", (record: RunRecordInput) => {
-    if (!host.active) return;
+    if (!host.active) return refresh()?.then((rt) => rt?.appendRun(record));
     writer ??= openLog(join(dir, "run.jsonl"), now);
     writer.append(record);
     // A bus frame can arrive before the watch callback for its reporter.
@@ -135,6 +136,7 @@ export function leadLedger(
         agents,
         { persistent: false },
         guarded(host.report, "agent file watch", (_event, file) => {
+          if (!host.active) return;
           if (file?.endsWith(".jsonl")) tail([`agents/${file}`]);
           else if (!file) scan();
         }),

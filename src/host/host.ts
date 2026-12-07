@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import type {
   SubagentLifecyclePayload,
@@ -157,18 +158,95 @@ function registrations(pi: ExtensionAPI, report: Host["report"]) {
 type Handler = (event: never, ctx: ExtensionContext) => unknown;
 type Forward = (name: string, fn: Handler) => void;
 
-export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionFactory {
+export function sessionFactory<T>(
+  start: (
+    host: Host,
+    refresh: () => Promise<T | undefined> | undefined,
+    previous?: T,
+  ) => Promise<T | undefined>,
+): ExtensionFactory {
   return (pi) => {
     const report: Host["report"] = (label, error) =>
       pi.logger?.error(`[watchdog] ${label}`, { error: String(error) });
     const names = registrations(pi, report);
     const installed = new Set<string>();
+    // Keep the bus subscribed during a handoff: settings and git are asynchronous,
+    // and unlike extension hooks a bus emitter does not wait for activation.
+    type Listener = (data: never) => void;
+    const channels = new Map<string, { listeners: Set<Listener>; off(): void }>();
+    let activating = false;
+    function subscribe(channel: string, fn: Listener) {
+      let slot = channels.get(channel);
+      if (!slot) {
+        const listeners = new Set<Listener>();
+        const dispatch = (data: unknown) => {
+          for (const listener of listeners) listener(data as never);
+        };
+        const off = pi.events.on(
+          channel,
+          guarded(report, channel, (data: unknown) => {
+            const pending = activating ? transition : scope?.refresh();
+            if (pending) return pending.then(() => dispatch(data));
+            dispatch(data);
+          }),
+        );
+        slot = { listeners, off };
+        channels.set(channel, slot);
+      }
+      const listener = guarded(report, channel, fn);
+      slot.listeners.add(listener);
+      return () => {
+        slot.listeners.delete(listener);
+        if (!activating && !slot.listeners.size) {
+          slot.off();
+          channels.delete(channel);
+        }
+      };
+    }
     let scope:
-      | { agentId: string; dir: string | null; handlers: Map<string, Handler[]>; dispose(): void }
+      | {
+          agentId: string;
+          sessionId: string;
+          dir: string | null;
+          handlers: Map<string, Handler[]>;
+          tick?: () => unknown;
+          refresh(): Promise<void> | undefined;
+          dispose(finalize: boolean): void;
+        }
       | undefined;
     // A transition awaits settings and git. Serialize transitions so a second
     // switch cannot install a role while the first is still starting.
-    let transition = Promise.resolve();
+    let current: T | undefined;
+    let transition: Promise<void> | undefined;
+    function enqueue(label: string, action: () => Promise<void>) {
+      const next = (transition ?? Promise.resolve())
+        .then(action)
+        .catch((error) => report(label, error))
+        .finally(() => {
+          if (transition === next) transition = undefined;
+        });
+      transition = next;
+      return next;
+    }
+    async function reconcile(ctx: ExtensionContext, finalize = false) {
+      const dir = ctx.sessionManager.getArtifactsDir();
+      if (!scope || dir !== scope.dir) {
+        activating = true;
+        try {
+          const previous =
+            scope?.sessionId === ctx.sessionManager.getSessionId() ? current : undefined;
+          dispose(finalize && previous === undefined);
+          await activate(dir, ctx, previous);
+        } finally {
+          activating = false;
+          for (const [channel, slot] of channels) {
+            if (slot.listeners.size) continue;
+            slot.off();
+            channels.delete(channel);
+          }
+        }
+      }
+    }
     function install(name: string) {
       if (installed.has(name)) return;
       installed.add(name);
@@ -183,26 +261,22 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
             name === "session_tree" ||
             name === "session_shutdown"
           ) {
-            transition = transition
-              .then(async () => {
-                if (name === "session_shutdown") {
-                  try {
-                    await dispatch(name, event, ctx);
-                  } finally {
-                    dispose();
-                  }
-                  return;
+            return enqueue(name, async () => {
+              if (name === "session_shutdown") {
+                try {
+                  await dispatch(name, event, ctx);
+                } finally {
+                  dispose(ctx.sessionManager.getArtifactsDir() === scope?.dir);
                 }
-                const dir = ctx.sessionManager.getArtifactsDir();
-                if (!scope || dir !== scope.dir) {
-                  dispose();
-                  await activate(dir, ctx);
-                }
-                await dispatch(name, event, ctx);
-              })
-              .catch((error) => report(name, error));
-            return transition;
+                return;
+              }
+              await reconcile(ctx, true);
+              await dispatch(name, event, ctx);
+            });
           }
+          if (scope && ctx.sessionManager.getArtifactsDir() !== scope.dir)
+            await enqueue(name, () => reconcile(ctx));
+          else if (transition) await transition;
           return dispatch(name, event, ctx);
         }),
       );
@@ -217,19 +291,25 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         }
       return result;
     }
-    function dispose() {
+    function dispose(finalize: boolean) {
       if (!scope) return;
-      scope.dispose();
+      scope.dispose(finalize);
       scope = undefined;
+      current = undefined;
       names.clear();
     }
-    async function activate(dir: string | null, ctx: ExtensionContext) {
+    async function activate(dir: string | null, ctx: ExtensionContext, previous?: T) {
       for (const name of ["session_switch", "session_branch", "session_tree", "session_shutdown"])
         install(name);
       const { agent, sessionManager: sm } = ctx;
       const handlers = new Map<string, Handler[]>();
       const cleanup = new Set<() => void>();
       let active = true;
+      let disposing = false;
+      function refresh() {
+        if (active && !disposing && sm.getArtifactsDir() !== dir)
+          return enqueue("session relocation", () => reconcile(ctx));
+      }
       function track(fn: () => void) {
         const stop = () => {
           if (cleanup.delete(stop)) fn();
@@ -239,9 +319,14 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
       }
       scope = {
         agentId: agent.id,
+        sessionId: sm.getSessionId(),
         dir,
         handlers,
-        dispose() {
+        refresh,
+        dispose(finalize) {
+          disposing = true;
+          // A real switch can still flush the old ledger; a rename or delete cannot.
+          active = finalize && !!dir && !!statSync(dir, { throwIfNoEntry: false });
           // Last installed, first stopped; the final ledger flush was installed first.
           for (const stop of [...cleanup].reverse()) guarded(report, "session cleanup", stop)();
           active = false;
@@ -254,14 +339,16 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         if (list) list.push(handler);
         else handlers.set(name, [handler]);
       };
-      await start({
+      const host: Host = {
         agent,
-        cwd: ctx.cwd,
+        get cwd() {
+          return sm.getCwd();
+        },
         report,
         on: on as Host["on"],
         artifactsDir: dir,
         get active() {
-          return active;
+          return active && (disposing || dir === sm.getArtifactsDir());
         },
         onDispose(fn) {
           cleanup.add(fn);
@@ -269,7 +356,9 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         get model() {
           return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
         },
-        sessionFile: sm.getSessionFile(),
+        get sessionFile() {
+          return sm.getSessionFile();
+        },
         get sessionId() {
           return sm.getSessionId();
         },
@@ -279,8 +368,7 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         sessionInit: () => sm.getEntries().findLast((e) => e.type === "session_init"),
         isIdle: () => ctx.isIdle(),
         events: {
-          on: (channel: string, fn: (data: never) => void) =>
-            track(pi.events.on(channel, guarded(report, channel, fn) as (data: unknown) => void)),
+          on: (channel: string, fn: (data: never) => void) => track(subscribe(channel, fn)),
           emit: pi.events.emit,
         },
         sendMessage: pi.sendMessage,
@@ -291,10 +379,20 @@ export function sessionFactory(start: (host: Host) => Promise<void>): ExtensionF
         setActiveTools: pi.setActiveTools,
         getActiveTools: pi.getActiveTools,
         interval(fn, ms) {
-          const timer = ctx.setInterval(guarded(report, "tick", fn), ms);
+          const tick = guarded(report, "tick", fn);
+          if (scope) scope.tick = tick;
+          const timer = ctx.setInterval(
+            guarded(report, "tick", () => {
+              const moved = refresh();
+              if (moved) return moved.then(() => scope?.tick?.());
+              if (active) return tick();
+            }),
+            ms,
+          );
           return track(() => ctx.clearTimer(timer));
         },
-      });
+      };
+      current = await start(host, () => refresh()?.then(() => current), previous);
     }
     install("session_start");
   };

@@ -8,13 +8,22 @@ const actions = new Map<string, { validate: ValidateFunction; run: Action }>();
 const sections = new Map<string, (state: LedgerState, rt: Runtime) => string[]>();
 const validator = new Ajv({ ownProperties: true });
 
+// Register actions, status sections and doctor checks at module load, not in
+// start(rt): detector imports then populate the catalog before tool registration.
+// Same-name registrations replace; handlers receive the current runtime at invocation.
 export function registerLeadAction(
   name: string,
   parameters: object,
   run: (args: Record<string, unknown>, rt: Runtime) => string | Promise<string>,
 ): void {
-  const validate = validator.compile(parameters);
-  validator.removeSchema(parameters);
+  let validate: ValidateFunction;
+  try {
+    validate = validator.compile(parameters);
+  } catch (cause) {
+    throw new Error(`Invalid schema for watchdog action "${name}": ${cause}`, { cause });
+  } finally {
+    validator.removeSchema(parameters);
+  }
   actions.set(name, { validate, run });
 }
 export function registerStatusSection(
@@ -132,6 +141,28 @@ registerLeadAction("policy", { ...object(policyFields), minProperties: 1 }, (arg
   return `Updated policy: ${JSON.stringify(args)}`;
 });
 
+function toolDescription() {
+  const lines = ["Inspect the run or record facts. Supply action-specific fields inside args:"];
+  for (const [name, { validate }] of actions) {
+    const { properties = {}, required = [] } = validate.schema as {
+      properties?: Record<string, { enum?: unknown[] }>;
+      required?: string[];
+    };
+    const fields = [
+      ...required,
+      ...Object.keys(properties).filter((key) => !required.includes(key)),
+    ];
+    const args = fields.map((key) => {
+      const choices =
+        name === "status" && key === "section" ? [...sections.keys()] : properties[key]?.enum;
+      const values = choices?.map((v) => (typeof v === "string" ? v : JSON.stringify(v)));
+      return `${key}${required.includes(key) ? "" : "?"}${values?.length ? ` (${values.join(" | ")})` : ""}`;
+    });
+    lines.push(`${name}: ${args.join(", ") || "(no arguments)"}`);
+  }
+  return lines.join("\n");
+}
+
 export function registerLeadTool(rt: Runtime) {
   sequences.set(rt, { D: 1, Q: 1 });
   nextId(rt, "D");
@@ -139,8 +170,7 @@ export function registerLeadTool(rt: Runtime) {
   rt.host.registerTool({
     name: "watchdog",
     label: "Watchdog",
-    description:
-      "Inspect run status (optional section), acknowledge an advisory (ack: key), record a decision or question (text), answer (id, text), or set policy (policy keys). Supply action-specific fields inside args.",
+    description: toolDescription(),
     parameters: {
       type: "object",
       properties: { action: string, args: { type: "object", additionalProperties: true } },

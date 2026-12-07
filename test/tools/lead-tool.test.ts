@@ -6,6 +6,17 @@ import { sessions } from "../lead-session.ts";
 
 const start = sessions();
 
+registerLeadAction(
+  "test_read",
+  {
+    type: "object",
+    properties: { mode: { enum: ["local", "global"] }, name: { type: "string" } },
+    required: ["name"],
+  },
+  () => "old registration",
+);
+registerStatusSection("test_location", () => ["old section"]);
+
 test("only the lead has an active watchdog tool", async () => {
   const lead = await start(),
     sub = await start({ agent: { kind: "sub", id: "Scout", depth: 1 } });
@@ -42,10 +53,20 @@ test("agent status includes the stop, requests, budget, branch and tip", async (
 });
 
 test("actions and status sections replace by name and see the current session", async () => {
-  registerLeadAction("test_read", { type: "object" }, () => "old registration");
-  registerStatusSection("test_location", () => ["old section"]);
+  const input = { name: "existing" };
   const s = await start();
-  expect(await s.action("test_read")).toBe("old registration");
+  const description = s.host.tools.find((tool) => tool.name === "watchdog")?.description;
+  expect(description?.split("\n")).toContain("test_read: name, mode? (local | global)");
+  expect(description).toMatch(
+    /^status: section\? \(agents \| decisions \| questions.* \| test_location.*\)$/m,
+  );
+  expect(await s.action("test_read", input)).toBe("old registration");
+  expect(() => registerLeadAction("test_read", { type: "invalid" }, () => "bad")).toThrow(
+    /test_read/,
+  );
+  expect(await s.action("test_read", input)).toBe("old registration");
+  registerLeadAction("test_late", { type: "object" }, (_args, rt) => rt.agentId);
+  expect(await s.action("test_late")).toBe("Main");
   registerLeadAction(
     "test_read",
     { type: "object", required: ["name"], properties: { name: { type: "string" } } },

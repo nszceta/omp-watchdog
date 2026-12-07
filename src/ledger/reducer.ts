@@ -64,6 +64,7 @@ export interface LedgerState {
     origin?: Fact<"origin">;
     memory?: Fact<"memory">;
     digest?: Fact<"digest">;
+    digestIds?: ById<true>;
     torn?: ById<Torn>;
   };
   agents: ById<AgentState>;
@@ -279,8 +280,16 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
       return updateAgent(state, record);
     case "origin":
     case "memory":
-    case "digest":
       return { ...state, run: { ...state.run, [record.type]: record } };
+    case "digest":
+      return {
+        ...state,
+        run: {
+          ...state.run,
+          digest: record,
+          digestIds: { ...state.run.digestIds, [record.compactionId]: true },
+        },
+      };
     case "policy": {
       const { type: _type, v: _v, ts: _ts, seq: _seq, ...changes } = record;
       return { ...state, policy: { ...state.policy, ...changes } };

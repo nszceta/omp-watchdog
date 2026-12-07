@@ -253,3 +253,14 @@ test("a start frame arriving after its reporter's settle does not erase that set
   });
   expect(stopped.agents.A?.stop?.reason).toBe("completed");
 });
+
+test("a later boundary does not forget the digest on an older branch", () => {
+  const first = { ...env, type: "digest", compactionId: "left", via: "start" } as const;
+  const second = { ...first, compactionId: "right" };
+  const left = reduce(emptyState(), first);
+  expect(reduce(left, second).run).toMatchObject({
+    digest: second,
+    digestIds: { left: true, right: true },
+  });
+  expect(left.run.digestIds).toEqual({ left: true });
+});

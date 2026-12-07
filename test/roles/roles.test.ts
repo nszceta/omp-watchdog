@@ -950,7 +950,17 @@ test("a stale snapshot catches up to uninterrupted reduction without duplicate c
     await restarted.advance(15_000);
     expect(recovered).toEqual(uninterrupted);
     expect(loadState(dir)?.agents[child.id]).toEqual(uninterrupted.agents[child.id]);
-    expect(loadState(dir)?.advisories).toEqual(uninterrupted.advisories);
+    // The former lead noticed the stop while shutting down and could no longer
+    // send it. Catch-up neither loses nor repeats an episode, and sends it once.
+    const stop = `agent_stopped:${child.id}`;
+    const after = loadState(dir)?.advisories;
+    expect(uninterrupted.advisories[stop]).toMatchObject({ state: "raised", sends: 0 });
+    expect(after?.[stop]).toMatchObject({ state: "sent", sends: 1, sentChannel: "wake" });
+    expect(restarted.messages).toHaveLength(1);
+    const episodes = (advisories: LedgerState["advisories"] = {}) =>
+      Object.values(advisories).map(({ key, episode, seq }) => ({ key, episode, seq }));
+    expect(episodes(after)).toEqual(episodes(uninterrupted.advisories));
+    expect(after?.["signal:child"]).toEqual(uninterrupted.advisories["signal:child"]);
   } finally {
     detectors.splice(original);
   }

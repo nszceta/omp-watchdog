@@ -17,9 +17,12 @@ async function start(now?: number) {
   host.artifactsDir = dir;
   await sessionFactory(async (session) => {
     const policy = defaultPolicy({ tickSeconds: 1 });
-    const lead = leadLedger(session, dir, policy, host.now);
+    // These tests never move the session, so there is no newer runtime to hand over to.
+    const refresh = () => undefined;
+    const lead = leadLedger(session, dir, policy, host.now, refresh);
     session.onDispose(lead.flush);
-    rt = createRuntime(session, "lead", { lead, ledgerDir: dir, policy, now: host.now, git });
+    const deps = { lead, ledgerDir: dir, policy, now: host.now, git, refresh };
+    rt = createRuntime(session, "lead", deps);
     startLead(rt, lead);
     lead.startObservers();
   })(host.pi);

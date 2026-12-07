@@ -9,6 +9,7 @@ import { createRuntime, git } from "./roles/runtime.ts";
 import { startWorker, type WorkerState } from "./roles/worker.ts";
 import type { Runtime } from "./runtime.ts";
 import { registerLeadTool } from "./tools/lead-tool.ts";
+import { registerWorkerSignals } from "./tools/worker-signals.ts";
 
 /**
  * The role an agent session plays (DESIGN §5): the main session leads, every spawned session is
@@ -65,6 +66,7 @@ export function createWatchdog(
       refresh: relocated,
       ...(lead && { lead }),
     });
+    await registerWorkerSignals(rt);
     if (lead) startLead(rt, lead);
     const worker = await startWorker(rt, options.budgets, previous?.worker);
     for (const detector of detectors)

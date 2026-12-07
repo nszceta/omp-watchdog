@@ -112,6 +112,114 @@ test("oversize agent records store content-addressed UTF-8 text under the root l
   ]);
 });
 
+test("inline and externalized event data preserve literal text markers and map-named keys", () => {
+  const agent = join(dir, "agents", "A.jsonl");
+  openLog(agent, clock).append({ ...checkpoint, summary: "other record's secret".repeat(300) });
+  const existing = JSON.parse(readFileSync(agent, "utf8")).summary;
+  const missing = { blob: "0".repeat(64) };
+  const path = join(dir, "run.jsonl"),
+    writer = openLog(path, clock);
+  const input = { type: "event", key: "sample:A", name: "sample", class: "ledger" } as const;
+  const literal = { note: existing, textBlobs: [missing], jsonBlobs: { "a/b.c": existing } };
+  const first = writer.append({ ...input, payload: { note: existing } });
+  const second = writer.append({ ...input, payload: { note: missing } });
+  const third = writer.append({
+    ...input,
+    payload: {
+      ...literal,
+      "a/b.c": [{ "x/~.y": "ñ".repeat(2500) }],
+      a: { b: { c: missing } },
+    },
+  });
+  expect(readFrom(path, 0)).toEqual({
+    records: [first, second, third],
+    nextOffset: statSync(path).size,
+  });
+});
+
+test("legacy lines without a text map still resolve nested inline text references", () => {
+  const agent = join(dir, "agents", "A.jsonl"),
+    summary = "legacy text".repeat(500);
+  openLog(agent, clock).append({ ...checkpoint, summary });
+  const marker = JSON.parse(readFileSync(agent, "utf8")).summary;
+  const path = join(dir, "run.jsonl");
+  const legacy = {
+    v: 1,
+    ts: 3,
+    seq: 1,
+    type: "event",
+    key: "sample:A",
+    name: "sample",
+    class: "ledger",
+    payload: { note: marker },
+  } as const;
+  writeFileSync(path, `${JSON.stringify(legacy)}\n`);
+  expect(readFrom(path, 0)).toEqual({
+    records: [{ ...legacy, payload: { note: summary } }],
+    nextOffset: statSync(path).size,
+  });
+});
+
+test("packing both JSON and text accounts for map bytes and preserves the whole record", () => {
+  const path = join(dir, "agents", "A.jsonl");
+  const fact = openLog(path, clock).append({
+    ...checkpoint,
+    summary: "large text".repeat(600),
+    claims: Array.from({ length: 150 }, (_, i) => ({ kind: "tested", subject: `item ${i}` })),
+  });
+  const wire = readFileSync(path);
+  expect(wire.byteLength).toBeLessThanOrEqual(4096);
+  const { textBlobs, jsonBlobs } = JSON.parse(wire.toString());
+  expect(textBlobs).toEqual([["summary"]]);
+  expect(jsonBlobs.claims).toMatch(/^[a-f0-9]{64}$/);
+  expect(readFrom(path, 0)).toEqual({ records: [fact], nextOffset: wire.byteLength });
+});
+
+test("long escaped keys cannot make a text path map overflow a packed line", () => {
+  const path = join(dir, "run.jsonl");
+  const key = '"/é'.repeat(400);
+  const row = openLog(path, clock).append({
+    type: "event",
+    key: "sample:A",
+    name: "sample",
+    class: "ledger",
+    payload: { [key]: "x".repeat(3200), other: "y".repeat(1300) },
+  });
+  expect(statSync(path).size).toBeLessThanOrEqual(4096);
+  expect(readFrom(path, 0).records).toEqual([row]);
+});
+
+test("oversize arrays round-trip without changing the input, and a damaged blob pins the cursor", () => {
+  const path = join(dir, "agents", "A.jsonl");
+  const writer = openLog(path, clock);
+  writer.append(checkpoint);
+  const offset = statSync(path).size;
+  const paths = Array.from({ length: 1200 }, (_, index) => `p${index}`);
+  const claims = [{ kind: "tested" as const, subject: "sources", paths }];
+  const fact = { ...checkpoint, claims };
+  const original = JSON.stringify(fact);
+  writer.append(fact);
+  expect(JSON.stringify(fact)).toBe(original);
+  const size = statSync(path).size;
+  expect(size - offset).toBeLessThanOrEqual(4096);
+  const line = JSON.parse(readFileSync(path).subarray(offset).toString());
+  const blob = join(dir, "blobs", `${line.jsonBlobs.claims}.json`);
+  expect(JSON.parse(readFileSync(blob, "utf8"))).toEqual(claims);
+  expect(readFrom(path, offset)).toEqual({
+    records: [{ ...fact, v: 1, seq: 2, ts: 123, agent: "A" }],
+    nextOffset: size,
+  });
+  for (const damage of ["corrupt", "missing"]) {
+    if (damage === "corrupt") writeFileSync(blob, "[]");
+    else rmSync(blob);
+    expect(readFrom(path, offset)).toEqual({
+      records: [],
+      nextOffset: offset,
+      torn: { expected: 2, message: "Invalid record" },
+    });
+  }
+});
+
 test("incremental processing across a snapshot matches replay of both files", () => {
   const agent = "agents/A.jsonl",
     run = "run.jsonl";

@@ -51,6 +51,7 @@ export interface Host
   asyncJobs(): AsyncJobSnapshot | null;
   interval(fn: () => void, ms: number): () => void;
   report(label: string, error: unknown): void;
+  sessionBoundaryId(): string | undefined;
 }
 
 // A failing subscription/writer is disabled for this session. Independent ones keep running.
@@ -348,6 +349,8 @@ export function sessionFactory<T>(
         if (list) list.push(handler);
         else handlers.set(name, [handler]);
       };
+      let scannedLeaf: string | undefined;
+      let scannedBoundary: string | undefined;
       const host: Host = {
         agent,
         get cwd() {
@@ -420,6 +423,18 @@ export function sessionFactory<T>(
             ms,
           );
           return track(() => ctx.clearTimer(timer));
+        },
+        sessionBoundaryId() {
+          const leaf = sm.getLeafEntry();
+          let entry = leaf;
+          // The previous leaf is a shortcut only if it is on this branch.
+          while (entry && entry.id !== scannedLeaf) {
+            if (entry.type === "compaction" || entry.type === "reset_boundary") break;
+            entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
+          }
+          if (!entry || entry.id !== scannedLeaf) scannedBoundary = entry?.id;
+          scannedLeaf = leaf?.id;
+          return scannedBoundary;
         },
       };
       current = await start(host, () => refresh()?.then(() => current), previous);

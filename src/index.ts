@@ -8,6 +8,7 @@ import { leadLedger, startLead } from "./roles/lead.ts";
 import { createRuntime, git } from "./roles/runtime.ts";
 import { startWorker, type WorkerState } from "./roles/worker.ts";
 import type { Runtime } from "./runtime.ts";
+import { registerLeadTool } from "./tools/lead-tool.ts";
 
 /**
  * The role an agent session plays (DESIGN §5): the main session leads, every spawned session is
@@ -25,9 +26,6 @@ export function createWatchdog(
     now?: () => number;
   } = {},
 ) {
-  // Registration slots have extension lifetime, even when the host switches sessions.
-  // Only restore a tool this plugin itself removed, never override a restricted tool list.
-  const restoreTool = new WeakSet<Runtime["host"]["registerTool"]>();
   return sessionFactory<{ rt: Runtime; worker: WorkerState }>(async (host, refresh, previous) => {
     const role = pickRole(host.agent);
     if (!role || !host.artifactsDir) return;
@@ -36,11 +34,7 @@ export function createWatchdog(
     const now = options.now ?? Date.now;
     const ledgerDir = join(host.artifactsDir, "watchdog");
     if (role === "lead" && isSessionOff(ledgerDir)) {
-      const active = host.getActiveTools();
-      if (active.includes("watchdog")) {
-        await host.setActiveTools(active.filter((name) => name !== "watchdog"));
-        restoreTool.add(host.registerTool);
-      }
+      registerLeadTool(host);
       registerWatchdogCommand(
         host,
         ledgerDir,
@@ -78,10 +72,6 @@ export function createWatchdog(
         const stop = guarded(host.report, detector.id, () => detector.start(rt))();
         if (typeof stop === "function") host.onDispose(stop);
       }
-    if (role === "lead" && restoreTool.delete(host.registerTool)) {
-      const active = host.getActiveTools();
-      if (!active.includes("watchdog")) await host.setActiveTools([...active, "watchdog"]);
-    }
     lead?.startObservers();
     lead?.scan();
     return { rt, worker };

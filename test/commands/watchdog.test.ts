@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { registerDoctorCheck } from "../../src/commands/watchdog.ts";
 import { probeCapabilities } from "../../src/host/capabilities.ts";
@@ -39,6 +39,7 @@ test("status and policy use the same actions as the lead tool", async () => {
   });
   const before = s.records();
   await expect(s.command("policy stallMinutes nope")).rejects.toThrow("Invalid policy");
+  await expect(s.command("policy tickSeconds 5x")).rejects.toThrow("Usage: /watchdog");
   expect(s.records()).toEqual(before);
 });
 
@@ -49,7 +50,21 @@ test("off pauses only the lead; on catches up without redelivering old episodes 
   await s.receipt(0);
   expect(await s.command("off")).toContain("off");
   const records = s.records();
-  expect(s.host.pi.getActiveTools()).not.toContain("watchdog");
+  expect(s.host.pi.getActiveTools()).toContain("watchdog");
+  const tool = s.host.tools.find((t) => t.name === "watchdog");
+  const result = await tool?.execute(
+    "paused",
+    { action: "decision", args: { text: "ignored" } },
+    undefined,
+    undefined,
+    s.host.ctx,
+  );
+  expect(result).toMatchObject({
+    isError: true,
+    content: [
+      { type: "text", text: "Watchdog is off in this session. Use /watchdog on to enable it." },
+    ],
+  });
   expect(s.host.timers).toHaveLength(0);
   expect(await s.command("")).toContain("off");
   expect(await s.command("doctor")).toContain("notes: missing");
@@ -77,6 +92,15 @@ test("off pauses only the lead; on catches up without redelivering old episodes 
   expect(s.host.timers).toHaveLength(1);
   for (const handlers of s.host.handlers.values()) expect(handlers).toHaveLength(1);
   for (const listeners of s.host.busListeners.values()) expect(listeners).toHaveLength(1);
+});
+
+test("resuming preserves the tool restrictions imposed by the host while paused", async () => {
+  const s = await start();
+  await s.command("off");
+  await s.host.pi.setActiveTools(["read"]);
+  await s.command("on");
+  expect(s.host.pi.getActiveTools()).toEqual(["read"]);
+  expect(await s.command("")).toContain("agents:");
 });
 
 test("hooks and bus frames arriving as a paused lead starts are delivered once", async () => {
@@ -122,6 +146,7 @@ test("the pause survives process restart and relocation, not a new session", asy
   renameSync(s.dir, join(moved, "watchdog"));
   s.host.artifactsDir = moved;
   expect(await s.command("")).toContain("off");
+  rmSync(join(moved, "watchdog", "off"));
   expect(await s.command("on")).toContain("on");
   expect(await s.command("")).toContain("agents:");
   await s.command("off");

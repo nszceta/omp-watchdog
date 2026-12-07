@@ -3,8 +3,9 @@ import { join } from "node:path";
 import type { CapabilityStatus } from "../host/capabilities.ts";
 import type { Host } from "../host/host.ts";
 import type { Runtime } from "../runtime.ts";
-import { runAction } from "../tools/lead-tool.ts";
+import { runAction, sessionOffMessage } from "../tools/lead-tool.ts";
 
+const usage = "Usage: /watchdog [doctor | on | off | policy <key> <value>]";
 const checks = new Map<string, (rt: Runtime) => CapabilityStatus>();
 export function registerDoctorCheck(
   id: string,
@@ -34,7 +35,7 @@ export function registerWatchdogCommand(
       if (args === "off" || args === "on") {
         if ((args === "on") !== !!rt) {
           if (args === "off") writeFileSync(marker(dir), "");
-          else rmSync(marker(dir));
+          else rmSync(marker(dir), { force: true });
           await host.restart();
         }
         output = `Watchdog is ${args}.`;
@@ -50,15 +51,22 @@ export function registerWatchdogCommand(
             lines.push(line(id, { status: "missing", reason: "Watchdog is off for this session" }));
         }
         output = lines.join("\n");
-      } else if (!rt) output = "Watchdog is off. Use /watchdog on to enable it.";
+      } else if (!rt) output = sessionOffMessage;
       else if (!args) output = await runAction("status", {}, rt);
       else {
         const match = /^policy\s+(\S+)\s+([\s\S]+)$/.exec(args);
-        if (!match?.[1] || !match[2])
-          throw new Error("Usage: /watchdog [doctor | on | off | policy <key> <value>]");
+        if (!match?.[1] || !match[2]) throw new Error(usage);
         const [, key, value] = match;
         // Enum values can be unquoted; numbers and lists use JSON syntax.
-        const parsed: unknown = /^[A-Za-z]/.test(value) ? value : JSON.parse(value);
+        let parsed: unknown = value;
+        if (!/^[A-Za-z]/.test(value)) {
+          try {
+            parsed = JSON.parse(value);
+          } catch (cause) {
+            if (cause instanceof SyntaxError) throw new Error(usage, { cause });
+            throw cause;
+          }
+        }
         output = await runAction("policy", { [key]: parsed }, rt);
       }
       ctx.ui.notify(output, "info");

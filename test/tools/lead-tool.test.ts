@@ -145,6 +145,12 @@ test("one ask result records only the typed question and chosen answers", async 
   };
   await s.host.emit("tool_result", { ...result, isError: true });
   await s.host.emit("tool_result", { ...result, isError: false, details: { answers: [] } });
+  await s.host.emit("tool_result", {
+    ...result,
+    isError: false,
+    details: { ...result.details, timedOut: true },
+  });
+  expect(s.records().filter((r) => r.type === "decision")).toEqual([]);
   await s.host.emit("tool_result", { ...result, isError: false });
   expect(s.records().filter((r) => r.type === "decision")).toMatchObject([
     { id: "D1", text: "Where?: staging\nWhen?: now", source: "ask" },

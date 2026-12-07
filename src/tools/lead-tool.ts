@@ -1,4 +1,5 @@
 import Ajv, { type ValidateFunction } from "ajv";
+import type { Host } from "../host/host.ts";
 import type { LedgerState } from "../ledger/reducer.ts";
 import type { RunPolicy } from "../policy.ts";
 import type { Runtime } from "../runtime.ts";
@@ -163,11 +164,15 @@ function toolDescription() {
   return lines.join("\n");
 }
 
-export function registerLeadTool(rt: Runtime) {
-  sequences.set(rt, { D: 1, Q: 1 });
-  nextId(rt, "D");
-  nextId(rt, "Q");
-  rt.host.registerTool({
+export const sessionOffMessage = "Watchdog is off in this session. Use /watchdog on to enable it.";
+
+export function registerLeadTool(host: Host, rt?: Runtime) {
+  if (rt) {
+    sequences.set(rt, { D: 1, Q: 1 });
+    nextId(rt, "D");
+    nextId(rt, "Q");
+  }
+  host.registerTool({
     name: "watchdog",
     label: "Watchdog",
     description: toolDescription(),
@@ -178,6 +183,7 @@ export function registerLeadTool(rt: Runtime) {
       additionalProperties: false,
     },
     async execute(_call, params) {
+      if (!rt) return { isError: true, content: [{ type: "text", text: sessionOffMessage }] };
       const { action, args = {} } = params as { action: string; args?: Record<string, unknown> };
       const text = await runAction(action, args, rt);
       return { content: [{ type: "text", text }] };

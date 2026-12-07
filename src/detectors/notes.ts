@@ -6,7 +6,7 @@ export const notes: Detector = {
   id: "notes",
   roles: ["lead"],
   start(rt) {
-    registerLeadTool(rt);
+    registerLeadTool(rt.host, rt);
     registerWatchdogCommand(rt.host, rt.ledgerDir, rt);
     rt.onToolResult(({ toolName, isError, details }) => {
       if (
@@ -14,6 +14,7 @@ export const notes: Detector = {
         isError ||
         !details ||
         typeof details !== "object" ||
+        ("timedOut" in details && details.timedOut === true) ||
         !("answers" in details) ||
         !Array.isArray(details.answers)
       )

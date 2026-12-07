@@ -15,6 +15,7 @@ interface Dependencies {
   git: Runtime["git"];
   policy: RunPolicy;
   lead?: LeadLedger;
+  refresh(): Promise<Runtime | undefined> | undefined;
 }
 export const git: Runtime["git"] = async (cwd, args) => {
   const child = Bun.spawn(["git", ...args], {
@@ -58,7 +59,7 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
   const agentPath = join(ledgerDir, "agents", `${encodeURIComponent(agentId)}.jsonl`);
   let log: { append(input: AgentRecordInput): unknown } | undefined;
   const appendAgent = guarded(host.report, "write agent log", (record: AgentRecordInput) => {
-    if (!host.active) return;
+    if (!host.active) return deps.refresh()?.then((rt) => rt?.appendAgent(record));
     log ??= openLog(agentPath, now);
     log.append(record);
   });
@@ -120,7 +121,9 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
     role,
     ledgerDir,
     agentId,
-    cwd: host.cwd,
+    get cwd() {
+      return host.cwd;
+    },
     now,
     git,
     appendAgent,
@@ -135,7 +138,7 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
       lead();
       replies.push(guarded(host.report, "onReply", fn));
     },
-    appendRun: (record) => {
+    appendRun(record) {
       lead().appendRun(record);
     },
     raise(event) {

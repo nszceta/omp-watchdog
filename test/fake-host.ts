@@ -21,6 +21,7 @@ export interface FakeHostOptions {
   cwd?: string;
   sessionInit?: { agent?: string; isolated?: boolean };
   model?: { provider: string; id: string };
+  asyncJobs?: FakeContext["getAsyncJobSnapshot"];
   /** Start of the fake clock, in epoch milliseconds. */
   now?: number;
 }
@@ -37,6 +38,9 @@ export interface FakeHost {
   agent: FakeAgent;
   /** `ctx.isIdle()`. */
   idle: boolean;
+  /** `ctx.sessionManager.getCwd()`. */
+  cwd: string;
+  sessionId?: string;
   /** `ctx.sessionManager.getSessionFile()`. */
   sessionFile: string | undefined;
   /** `ctx.sessionManager.getArtifactsDir()`. */
@@ -44,6 +48,7 @@ export interface FakeHost {
   parentSession?: string;
   readonly errors: Array<{ message: string; details: unknown }>;
   readonly renderers: Map<string, Parameters<ExtensionAPI["registerMessageRenderer"]>[1]>;
+  readonly entries: ReturnType<FakeContext["sessionManager"]["getEntries"]>;
 
   /** Handlers registered with `pi.on`, by event name. */
   readonly handlers: Map<string, FakeHandler[]>;
@@ -151,11 +156,17 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       return host.agent;
     },
     isIdle: () => host.idle,
+    getAsyncJobSnapshot: options.asyncJobs ?? (() => null),
     sessionManager: {
+      getCwd: () => host.cwd,
       getHeader: () => ({ parentSession: host.parentSession }),
-      getSessionId: () => host.sessionFile ?? "fake-session",
+      getSessionId: () => host.sessionId ?? host.sessionFile ?? "fake-session",
+      getLeafEntry: () => host.entries.at(-1),
+      getEntry: (id: string) => host.entries.find((entry) => entry.id === id),
       getEntries: () =>
-        options.sessionInit ? [{ type: "session_init", ...options.sessionInit }] : [],
+        options.sessionInit
+          ? [{ type: "session_init", ...options.sessionInit }, ...host.entries]
+          : host.entries,
       getSessionFile: () => host.sessionFile,
       getArtifactsDir: () => host.artifactsDir,
     },
@@ -174,10 +185,12 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     ctx: ctx as unknown as FakeContext,
     agent: { kind: "main", id: "Main", name: "main", depth: 0, ...options.agent },
     idle: true,
+    cwd: ctx.cwd,
     sessionFile: undefined,
     artifactsDir: null,
     errors: [],
     renderers: new Map(),
+    entries: [],
     handlers: new Map(),
     busListeners: new Map(),
     messages: [],

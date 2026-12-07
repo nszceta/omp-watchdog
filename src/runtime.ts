@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noConfusingVoidType: The runtime contract accepts callbacks that return no value.
 import type { Host } from "./host/host.ts";
 import type { AgentRecordInput, LedgerRecord, RunRecordInput } from "./ledger/records.ts";
-import type { LedgerState } from "./ledger/reducer.ts";
+import type { AgentState, LedgerState } from "./ledger/reducer.ts";
 
 export type Role = "lead" | "worker";
 export interface ToolCallFact {
@@ -18,6 +18,14 @@ export interface EventInput {
   subject: string;
   class: "wake" | "note" | "ledger";
   payload: object;
+}
+
+/** A state/stop transition within a (possibly multi-record) reduction batch. */
+export interface AgentChange {
+  agentId: string;
+  record: LedgerRecord;
+  before: AgentState | undefined;
+  after: AgentState;
 }
 
 export interface Detector {
@@ -43,6 +51,12 @@ export interface Runtime {
   appendRun(record: RunRecordInput): void;
   raise(event: EventInput): void;
   clear(key: string): void;
-  onRecords(fn: (records: readonly LedgerRecord[], state: LedgerState) => void): void;
+  onRecords(
+    fn: (
+      records: readonly LedgerRecord[],
+      state: LedgerState,
+      changes: readonly AgentChange[],
+    ) => void,
+  ): void;
   every(seconds: number, fn: () => void | Promise<void>): void;
 }

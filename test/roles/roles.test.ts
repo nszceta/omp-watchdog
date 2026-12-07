@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -32,12 +33,16 @@ afterEach(async () => {
   hosts.clear();
   rmSync(root, { recursive: true, force: true });
 });
-async function start(options: FakeHostOptions = {}, settings: Record<string, unknown> = {}) {
+async function start(
+  options: FakeHostOptions = {},
+  settings: Record<string, unknown> | ((cwd: string) => Promise<Record<string, unknown>>) = {},
+  artifacts = root,
+) {
   const host = createFakeHost({ cwd: root, model: { provider: "test", id: "model" }, ...options });
-  host.artifactsDir = root;
-  host.sessionFile = join(root, `${host.agent.id}.jsonl`);
+  host.artifactsDir = artifacts;
+  host.sessionFile = join(artifacts, `${host.agent.id}.jsonl`);
   await createWatchdog({
-    settings: async () => settings,
+    settings: typeof settings === "function" ? settings : async () => settings,
     now: host.now,
     budgets: () => ({
       softRequestBudget: 240,
@@ -74,6 +79,174 @@ async function assistant(
     message: { role: "assistant", stopReason, content, ...extra },
   });
 }
+
+function relocate(host: FakeHost, next: string) {
+  assert(host.artifactsDir);
+  renameSync(host.artifactsDir, next);
+  host.sessionId = host.ctx.sessionManager.getSessionId();
+  host.artifactsDir = next;
+  host.sessionFile = `${next}.jsonl`;
+  host.cwd = next;
+}
+
+test("the next assistant turn follows a silent move without splitting either log", async () => {
+  const old = join(root, "old"),
+    next = join(root, "new");
+  const host = await start({}, {}, old);
+  const origin = readFrom(join(old, "watchdog/run.jsonl"), 0).records[0];
+  await assistant(host, "toolUse", [{ type: "toolCall" }]);
+  await host.advance(15_000);
+  relocate(host, next);
+  await assistant(host, "length");
+  await host.emit("tool_call", tool);
+  await host.emit("agent_end", { awaitingAsyncWork: true });
+  host.pi.events.emit("task:subagent:lifecycle", {
+    id: "Child",
+    agent: "task",
+    index: 0,
+    status: "started",
+  });
+  const moved = join(next, "watchdog");
+  const run = readFrom(join(moved, "run.jsonl"), 0).records;
+  expect(run).toMatchObject([origin, { type: "lifecycle", agentId: "Child", seq: 2 }]);
+  const facts = readFrom(join(moved, "agents/Main.jsonl"), 0).records;
+  expect(facts.map((r) => [r.type, r.seq])).toEqual([
+    ["session", 1],
+    ["request", 2],
+    ["request", 3],
+    ["exec", 4],
+    ["settled", 5],
+  ]);
+  expect(facts[2]).toMatchObject({ n: 2, stopReason: "length" });
+  expect(facts[3]).toMatchObject({ cwd: next });
+  expect(facts[4]).toMatchObject({ requests: 2, toolCalls: 1, awaitingAsyncWork: true });
+  expect(host.timers).toHaveLength(1);
+  for (const handlers of host.handlers.values()) expect(handlers).toHaveLength(1);
+  for (const listeners of host.busListeners.values()) expect(listeners).toHaveLength(1);
+  expect(existsSync(old)).toBe(false);
+  expect(host.errors).toEqual([]);
+});
+
+test("a receipt that arrives after a silent move is credited to the moved ledger", async () => {
+  const original = detectors.length;
+  const sessions: Runtime[] = [];
+  detectors.push({ id: "probe", roles: ["lead"], start: (rt) => void sessions.push(rt) });
+  try {
+    const old = join(root, "old"),
+      next = join(root, "new");
+    const host = await start({}, {}, old);
+    sessions[0]?.raise({ name: "signal", subject: "child", class: "wake", payload: {} });
+    await Promise.resolve();
+    const [sent] = host.messages;
+    assert(sent && typeof sent.message === "object");
+    relocate(host, next);
+    await host.emit("message_end", { message: { ...sent.message, role: "custom" } });
+    await host.advance(60_000); // four ticks: an unobserved wake would be sent again on the second
+    expect(host.messages).toHaveLength(1);
+    expect(loadState(join(next, "watchdog"))?.advisories["signal:child"]).toMatchObject({
+      state: "delivered",
+      sends: 1,
+    });
+    expect(host.errors).toEqual([]);
+  } finally {
+    detectors.splice(original);
+  }
+});
+
+test("a dirty tick discovers a move and saves at the renamed path on that tick", async () => {
+  const old = join(root, "old"),
+    next = join(root, "new");
+  const host = await start({}, {}, old);
+  await assistant(host, "error", [], { errorMessage: "prior failure" });
+  await host.emit("tool_call", tool);
+  await host.emit("agent_end", { awaitingAsyncWork: true });
+  host.pi.events.emit("task:subagent:lifecycle", {
+    id: "Child",
+    agent: "task",
+    index: 0,
+    status: "started",
+  });
+  relocate(host, next);
+  await host.advance(15_000);
+  const state = loadState(join(next, "watchdog"));
+  expect(state?.agents.Child?.state).toBe("running");
+  expect(state?.agents.Main).toMatchObject({
+    state: "settled",
+    requests: 1,
+    activeExecs: { b1: { tool: "bash" } },
+    attempt: { settled: { stopReason: "error", awaitingAsyncWork: true } },
+  });
+  await host.emit("agent_end");
+  expect(readFrom(join(next, "watchdog/agents/Main.jsonl"), 0).records.at(-1)).toMatchObject({
+    type: "settled",
+    requests: 1,
+    stopReason: "error",
+    errorMessage: "prior failure",
+  });
+  expect(existsSync(old)).toBe(false);
+  expect(host.errors).toEqual([]);
+});
+
+test("a bus frame can be the first fact after a silent move", async () => {
+  const old = join(root, "old"),
+    next = join(root, "new");
+  const entering = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const host = await start(
+    {},
+    async (cwd) => {
+      if (cwd === next) {
+        entering.resolve();
+        await resume.promise;
+      }
+      return {};
+    },
+    old,
+  );
+  relocate(host, next);
+  host.pi.events.emit("task:subagent:lifecycle", {
+    id: "Child",
+    agent: "task",
+    index: 0,
+    status: "started",
+  });
+  await entering.promise;
+  host.pi.events.emit("task:subagent:progress", {
+    progress: { id: "Child", requests: 3, currentTool: "read" },
+  });
+  resume.resolve();
+  await assistant(host);
+  expect(readFrom(join(next, "watchdog/run.jsonl"), 0).records.slice(1)).toMatchObject([
+    { type: "lifecycle", agentId: "Child", seq: 2 },
+    { type: "progress", requests: 3, seq: 3 },
+  ]);
+  expect(existsSync(old)).toBe(false);
+  expect(host.errors).toEqual([]);
+});
+
+test("switching after deletion does not resurrect the old session or carry its origin", async () => {
+  const old = join(root, "deleted"),
+    next = join(root, "new");
+  const host = await start({}, {}, old);
+  await assistant(host, "toolUse", [{ type: "toolCall" }]);
+  rmSync(old, { recursive: true });
+  host.artifactsDir = next;
+  host.sessionFile = `${next}.jsonl`;
+  await host.emit("session_switch");
+  await assistant(host);
+  await host.emit("agent_end");
+  expect(readFrom(join(next, "watchdog/agents/Main.jsonl"), 0).records.at(-1)).toMatchObject({
+    type: "settled",
+    requests: 1,
+    toolCalls: 0,
+    stopReason: "stop",
+  });
+  expect(readFrom(join(next, "watchdog/run.jsonl"), 0).records).toMatchObject([
+    { type: "origin", sessionFile: host.sessionFile, seq: 1 },
+  ]);
+  expect(existsSync(old)).toBe(false);
+  expect(host.errors).toEqual([]);
+});
 
 test("a worker records only typed session, stop, exec and successful per-target write facts", async () => {
   const host = await start({ agent: child, sessionInit: { agent: "reviewer", isolated: true } });
@@ -803,7 +976,17 @@ test("a stale snapshot catches up to uninterrupted reduction without duplicate c
     await restarted.advance(15_000);
     expect(recovered).toEqual(uninterrupted);
     expect(loadState(dir)?.agents[child.id]).toEqual(uninterrupted.agents[child.id]);
-    expect(loadState(dir)?.advisories).toEqual(uninterrupted.advisories);
+    // The former lead noticed the stop while shutting down and could no longer
+    // send it. Catch-up neither loses nor repeats an episode, and sends it once.
+    const stop = `agent_stopped:${child.id}`;
+    const after = loadState(dir)?.advisories;
+    expect(uninterrupted.advisories[stop]).toMatchObject({ state: "raised", sends: 0 });
+    expect(after?.[stop]).toMatchObject({ state: "sent", sends: 1, sentChannel: "wake" });
+    expect(restarted.messages).toHaveLength(1);
+    const episodes = (advisories: LedgerState["advisories"] = {}) =>
+      Object.values(advisories).map(({ key, episode, seq }) => ({ key, episode, seq }));
+    expect(episodes(after)).toEqual(episodes(uninterrupted.advisories));
+    expect(after?.["signal:child"]).toEqual(uninterrupted.advisories["signal:child"]);
   } finally {
     detectors.splice(original);
   }

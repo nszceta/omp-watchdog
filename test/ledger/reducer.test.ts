@@ -61,6 +61,34 @@ test("a raised episode keeps its original evidence while open and reopens after 
   expect(delivered.advisories[event.key]?.state).toBe("delivered");
 });
 
+test("a pending retraction survives replay without leaking send metadata to the next episode", () => {
+  const sent = reduce(reduce(emptyState(), event), {
+    ...eventState,
+    state: "sent",
+    channel: "wake",
+  });
+  const delivered = reduce(sent, { ...eventState, state: "delivered" });
+  const cleared = reduce(delivered, { ...eventState, state: "cleared" });
+  const pending = reduce(cleared, { ...eventState, state: "sent", ts: 120, channel: "note" });
+  expect(pending.advisories[event.key]).toMatchObject({
+    state: "cleared",
+    retractionSentAt: 120,
+    sends: 1,
+    sentChannel: "wake",
+  });
+  const acked = reduce(pending, { ...eventState, state: "acked" });
+  expect(reduce(acked, { ...event, seq: 7 }).advisories[event.key]).toEqual({
+    ...event,
+    seq: 7,
+    episode: 2,
+    state: "raised",
+    sends: 0,
+  });
+  expect(
+    parseRecord(JSON.stringify({ ...eventState, state: "sent", channel: "other" })),
+  ).toBeNull();
+});
+
 test("only a delivered, cleared episode can be retracted", () => {
   const raised = reduce(emptyState(), event);
   const cleared = reduce(raised, { ...eventState, state: "cleared" });

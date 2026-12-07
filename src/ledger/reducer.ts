@@ -53,6 +53,8 @@ export interface Advisory extends Fact<"event"> {
   episode: number;
   sends: number;
   sentAt?: number;
+  sentChannel?: "wake" | "note";
+  retractionSentAt?: number;
   deliveredAt?: number;
   ackedAt?: number;
 }
@@ -369,9 +371,16 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
       const advisory: Advisory = { ...prev, state: record.state };
       switch (record.state) {
         case "sent":
+          if (prev.state === "cleared" && prev.deliveredAt !== undefined) {
+            if (prev.retractionSentAt !== undefined) return state;
+            advisory.state = "cleared";
+            advisory.retractionSentAt = record.ts;
+            break;
+          }
           if (prev.state !== "raised" && prev.state !== "sent") return state;
           advisory.sends++;
           advisory.sentAt = record.ts;
+          if (record.channel) advisory.sentChannel = record.channel;
           break;
         case "delivered":
           if (prev.state === "cleared") {

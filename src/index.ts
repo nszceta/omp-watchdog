@@ -5,7 +5,8 @@ import { guarded, readSettings, sessionFactory } from "./host/host.ts";
 import { defaultPolicy } from "./policy.ts";
 import { leadLedger, startLead } from "./roles/lead.ts";
 import { createRuntime, git } from "./roles/runtime.ts";
-import { startWorker } from "./roles/worker.ts";
+import { startWorker, type WorkerState } from "./roles/worker.ts";
+import type { Runtime } from "./runtime.ts";
 
 /**
  * The role an agent session plays (DESIGN §5): the main session leads, every spawned session is
@@ -23,7 +24,7 @@ export function createWatchdog(
     now?: () => number;
   } = {},
 ) {
-  return sessionFactory(async (host) => {
+  return sessionFactory<{ rt: Runtime; worker: WorkerState }>(async (host, refresh, previous) => {
     const role = pickRole(host.agent);
     if (!role || !host.artifactsDir) return;
     const settings = await (options.settings ?? readSettings)(host.cwd);
@@ -31,15 +32,24 @@ export function createWatchdog(
     const now = options.now ?? Date.now;
     const ledgerDir = join(host.artifactsDir, "watchdog");
     const policy = defaultPolicy(settings);
-    const lead = role === "lead" ? leadLedger(host, ledgerDir, policy, now) : undefined;
+    const relocated = () => refresh()?.then((role) => role?.rt);
+    const lead = role === "lead" ? leadLedger(host, ledgerDir, policy, now, relocated) : undefined;
     if (lead)
       host.onDispose(() => {
+        if (!host.active) return;
         lead.scan();
         lead.flush();
       });
-    const rt = createRuntime(host, role, { ledgerDir, policy, now, git, ...(lead && { lead }) });
+    const rt = createRuntime(host, role, {
+      ledgerDir,
+      policy,
+      now,
+      git,
+      refresh: relocated,
+      ...(lead && { lead }),
+    });
     if (lead) startLead(rt, lead);
-    await startWorker(rt, options.budgets);
+    const worker = await startWorker(rt, options.budgets, previous?.worker);
     for (const detector of detectors)
       if (detector.roles.includes(role)) {
         const stop = guarded(host.report, detector.id, () => detector.start(rt))();
@@ -47,6 +57,7 @@ export function createWatchdog(
       }
     lead?.startObservers();
     lead?.scan();
+    return { rt, worker };
   });
 }
 

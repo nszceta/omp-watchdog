@@ -54,7 +54,7 @@ export function defaultPolicy(settings: Record<string, unknown>): RunPolicy {
     onBudgetStop: oneOf(settings.onBudgetStop, ["notify", "resume"], "notify"),
     maxAutoResumes: integerAtLeast(settings.maxAutoResumes, 0, 2),
     budgetWarnFraction: fraction(settings.budgetWarnFraction, 0.8),
-    stallMinutes: positive(settings.stallMinutes, 10),
+    stallMinutes: positive(settings.stallMinutes, 5),
     refusalFallback: oneOf(settings.refusalFallback, ["suggest", "apply"], "suggest"),
     refusalFallbackModels: list(settings.refusalFallbackModels, []),
     acceptanceCommands: list(settings.acceptanceCommands, [

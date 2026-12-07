@@ -37,6 +37,30 @@ const session = {
   branch: "topic",
 } as const;
 
+test("a newer justification replaces only that agent's cover", () => {
+  const fact = {
+    ...env,
+    type: "justification",
+    agent: "A",
+    reason: "Waiting for CI",
+    minutes: 10,
+  } as const;
+  const first = reduce(reduce(emptyState(), fact), { ...fact, agent: "B" });
+  const next = reduce(first, {
+    ...fact,
+    seq: 2,
+    ts: 200,
+    reason: "Waiting for review",
+    minutes: 20,
+  });
+  expect(next.agents.A?.justification).toEqual({
+    at: 200,
+    reason: "Waiting for review",
+    minutes: 20,
+  });
+  expect(next.agents.B?.justification).toEqual({ at: 100, reason: "Waiting for CI", minutes: 10 });
+});
+
 test("a raised episode keeps its original evidence while open and reopens after clear", () => {
   const raised = reduce(emptyState(), event);
   const sent = reduce(raised, { ...eventState, state: "sent", ts: 101 });

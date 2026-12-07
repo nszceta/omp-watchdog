@@ -355,7 +355,7 @@ test("a worker records only typed session, stop, exec and successful per-target 
   for (const file of readdirSync(dir, { recursive: true, withFileTypes: true }))
     if (file.isFile())
       expect(readFileSync(join(file.parentPath, file.name), "utf8")).not.toContain(sentinel);
-  expect(host.intervalsCreated).toBe(0);
+  expect(host.intervalsCreated).toBe(1);
 });
 
 test("advisor and disabled sessions leave the artefacts untouched", async () => {

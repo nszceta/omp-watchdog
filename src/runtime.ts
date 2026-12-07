@@ -58,5 +58,6 @@ export interface Runtime {
       changes: readonly AgentChange[],
     ) => void,
   ): void;
+  // Available in both roles; ticks share the session interval.
   every(seconds: number, fn: () => void | Promise<void>): void;
 }

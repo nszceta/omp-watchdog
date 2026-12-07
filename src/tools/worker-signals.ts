@@ -91,12 +91,39 @@ export async function registerWorkerSignals(rt: Runtime) {
       );
     },
   });
+  rt.host.registerTool({
+    name: "watchdog_justify",
+    label: "Watchdog justification",
+    defaultInactive,
+    description:
+      "Tell the lead why you are stopped and how many minutes you expect to remain stopped.",
+    parameters: {
+      type: "object",
+      required: ["reason", "minutes"],
+      additionalProperties: false,
+      properties: {
+        reason: { type: "string", minLength: 10 },
+        minutes: { type: "integer", minimum: 1, maximum: 60 },
+      },
+    },
+    async execute(_id, { reason, minutes }: Input<"justification">) {
+      if (typeof reason !== "string" || !/^.{10}/su.test(reason))
+        return result("Give a reason of at least 10 characters.", true);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60)
+        return result("Give a whole number of minutes from 1 to 60.", true);
+      rt.appendAgent({ type: "justification", reason, minutes });
+      return result("Justification recorded.");
+    },
+  });
   // Late registration lets omp apply the child's tool restrictions. Never add a name
   // that the host left inactive in a worker.
   if (defaultInactive) {
     const active = rt.host.getActiveTools();
     const remaining = active.filter(
-      (name) => name !== "watchdog_checkpoint" && name !== "watchdog_handover",
+      (name) =>
+        name !== "watchdog_checkpoint" &&
+        name !== "watchdog_handover" &&
+        name !== "watchdog_justify",
     );
     if (remaining.length !== active.length) await rt.host.setActiveTools(remaining);
   }

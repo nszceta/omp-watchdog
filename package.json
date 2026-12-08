@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Durable ledger, typed events and advisory hygiene for Oh My Pi lead agents",
   "type": "module",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "files": [
     "src",
     "README.md",

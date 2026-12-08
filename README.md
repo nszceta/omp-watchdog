@@ -68,12 +68,12 @@ happened in one session:
 
 ## Install
 
-Not yet installable. Once released it will be distributed through this repository's OMP marketplace
-catalogue:
+Not yet installable. Once released it will be distributed through the
+[nszceta/omp-plugins](https://github.com/nszceta/omp-plugins) catalogue:
 
 ```sh
-omp plugin marketplace add https://github.com/nszceta/omp-watchdog.git
-omp plugin install omp-watchdog@nszceta
+omp plugin marketplace add https://github.com/nszceta/omp-plugins.git
+omp plugin install omp-watchdog@nszceta-plugins
 ```
 
 ## Development

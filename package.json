@@ -36,15 +36,6 @@
         "min": 1,
         "step": 1
       },
-      "replyGate": {
-        "type": "enum",
-        "description": "Add one continuation turn when a reply embeds a stale artefact or leaves claims unlisted, or never extend a turn",
-        "values": [
-          "continue",
-          "off"
-        ],
-        "default": "continue"
-      },
       "wakeBurst": {
         "type": "number",
         "description": "Wakes the lead may receive in a burst",

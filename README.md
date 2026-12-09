@@ -93,10 +93,10 @@ list with `doctor`, turns the watchdog off or on for the session, and sets one r
 | `tickSeconds` | `15` | Period of the lead's timer, and of every detector that polls. |
 | `wakeBurst` | `2` | Wakes the lead may receive in a burst. |
 | `wakePerTenMinutes` | `4` | Wakes the lead may receive per ten minutes; further ones arrive as notes at the next turn. |
-| `replyGate` | `continue` | Whether the reply gate may add one continuation turn. No mechanism requests one in 0.1, so it currently changes nothing. |
 
-The `watchdog` tool's `policy` action also stores the remaining run-policy keys, which the run
-policy table in [DESIGN.md](DESIGN.md) describes. Nothing reads them yet; see below.
+The `watchdog` tool's `policy` action also stores the remaining run-policy keys, `replyGate` among
+them, which the run policy table in [DESIGN.md](DESIGN.md) describes. Nothing reads them yet; see
+below.
 
 ## Host requirement
 

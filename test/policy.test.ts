@@ -30,7 +30,6 @@ test("the manifest declares only the live settings with the type and default of 
   // `enabled` plus the policy keys a production consumer reads today.
   expect(Object.keys(declared).sort()).toEqual([
     "enabled",
-    "replyGate",
     "stallMinutes",
     "tickSeconds",
     "wakeBurst",
@@ -38,7 +37,6 @@ test("the manifest declares only the live settings with the type and default of 
   ]);
   expect(column("default")).toEqual({
     enabled: true,
-    replyGate: "continue",
     stallMinutes: 5,
     tickSeconds: 15,
     wakeBurst: 2,
@@ -46,15 +44,12 @@ test("the manifest declares only the live settings with the type and default of 
   });
   expect(column("type")).toEqual({
     enabled: "boolean",
-    replyGate: "enum",
     stallMinutes: "number",
     tickSeconds: "number",
     wakeBurst: "number",
     wakePerTenMinutes: "number",
   });
-  expect(column("values")).toEqual({
-    replyGate: ["continue", "off"],
-  });
+  expect(column("values")).toEqual({});
 });
 
 test("valid settings override the defaults", () => {

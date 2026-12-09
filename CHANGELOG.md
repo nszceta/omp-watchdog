@@ -32,9 +32,9 @@ First release. Distributed through the `nszceta/omp-plugins` catalogue, licensed
 
 ### Changed
 
-- The plugin manifest declares only the six settings a session reads: `enabled`, `stallMinutes`,
-  `tickSeconds`, `wakeBurst`, `wakePerTenMinutes` and `replyGate`. The rest of the run policy stays
-  in the ledger and the tool schema.
+- The plugin manifest declares only the five settings a session reads: `enabled`, `stallMinutes`,
+  `tickSeconds`, `wakeBurst` and `wakePerTenMinutes`. The rest of the run policy stays in the
+  ledger and the tool schema; `replyGate` is among them until a mechanism registers with the gate.
 - Released under GPL-3.0-or-later.
 
 ### Known limitations

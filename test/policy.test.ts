@@ -21,41 +21,44 @@ test("no settings give the defaults of the run policy table", () => {
   expect(defaultPolicy({})).toEqual(DEFAULTS);
 });
 
-test("the manifest declares every policy key with the type and default of the run policy table", () => {
+test("the manifest declares only the live settings with the type and default of the run policy table", () => {
   const declared: Record<string, { type: string; default: unknown; values?: string[] }> =
     manifest.omp.settings;
   const column = (name: "type" | "default" | "values") =>
     Object.fromEntries(Object.entries(declared).map(([key, schema]) => [key, schema[name]]));
 
+  // `enabled` plus the policy keys a consumer reads outside the run policy table.
+  expect(Object.keys(declared).sort()).toEqual([
+    "enabled",
+    "replyGate",
+    "stallMinutes",
+    "tickSeconds",
+    "unsupportedHostAccess",
+    "wakeBurst",
+    "wakePerTenMinutes",
+  ]);
   expect(column("default")).toEqual({
     enabled: true,
-    ...DEFAULTS,
-    refusalFallbackModels: "",
-    acceptanceCommands: "kata close, git merge, gh pr merge",
+    replyGate: "continue",
+    stallMinutes: 5,
+    tickSeconds: 15,
+    unsupportedHostAccess: "off",
+    wakeBurst: 2,
+    wakePerTenMinutes: 4,
   });
   expect(column("type")).toEqual({
     enabled: "boolean",
-    onBudgetStop: "enum",
-    maxAutoResumes: "number",
-    budgetWarnFraction: "number",
-    stallMinutes: "number",
-    refusalFallback: "enum",
-    refusalFallbackModels: "string",
-    acceptanceCommands: "string",
     replyGate: "enum",
-    wakeBurst: "number",
-    wakePerTenMinutes: "number",
+    stallMinutes: "number",
     tickSeconds: "number",
     unsupportedHostAccess: "enum",
+    wakeBurst: "number",
+    wakePerTenMinutes: "number",
   });
   expect(column("values")).toEqual({
-    onBudgetStop: ["notify", "resume"],
-    refusalFallback: ["suggest", "apply"],
     replyGate: ["continue", "off"],
     unsupportedHostAccess: ["off", "on"],
   });
-  // The comma-separated form the manifest holds parses to the same lists.
-  expect(defaultPolicy(column("default"))).toEqual(DEFAULTS);
 });
 
 test("valid settings override the defaults", () => {

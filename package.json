@@ -29,55 +29,12 @@
         "description": "Run the watchdog in new sessions",
         "default": true
       },
-      "onBudgetStop": {
-        "type": "enum",
-        "description": "What happens when an agent stops at its request budget or runtime limit: notify the lead, or send the standard resume",
-        "values": [
-          "notify",
-          "resume"
-        ],
-        "default": "notify"
-      },
-      "maxAutoResumes": {
-        "type": "number",
-        "description": "Automatic resumes allowed per agent",
-        "default": 2,
-        "min": 0,
-        "step": 1
-      },
-      "budgetWarnFraction": {
-        "type": "number",
-        "description": "Fraction of an agent's effective request budget at which it is warned",
-        "default": 0.8,
-        "min": 0.05,
-        "max": 1,
-        "step": 0.05
-      },
       "stallMinutes": {
         "type": "number",
-        "description": "Minutes without activity before a running agent is reported as stalled",
+        "description": "Minutes without activity before the watchdog asks an idle subagent to justify its stop",
         "default": 5,
         "min": 1,
         "step": 1
-      },
-      "refusalFallback": {
-        "type": "enum",
-        "description": "After a model refused: suggest the alternates at the next spawn, or apply the first one",
-        "values": [
-          "suggest",
-          "apply"
-        ],
-        "default": "suggest"
-      },
-      "refusalFallbackModels": {
-        "type": "string",
-        "description": "Ordered model selectors to offer after a refusal, separated by commas",
-        "default": ""
-      },
-      "acceptanceCommands": {
-        "type": "string",
-        "description": "Command prefixes that count as acceptance, separated by commas",
-        "default": "kata close, git merge, gh pr merge"
       },
       "replyGate": {
         "type": "enum",

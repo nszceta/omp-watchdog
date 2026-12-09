@@ -14,6 +14,11 @@ invariants ([§9.7](#97-declared-invariants)), worktree ownership
 The host facts live in [docs/host-contract.md](docs/host-contract.md), recorded against the CLI
 version named there; [§4](#4-what-the-host-provides) separates what holds from what the host refuses.
 
+Within the shipped sections the lead tool registers `status`, `ack`, `decision`, `question`,
+`answer` and `policy`, and the worker tools are `watchdog_checkpoint`, `watchdog_handover` and
+`watchdog_justify`. The reply gate's transport ([§8.4](#84-never-blocking)) is in place, but no check
+registers with it until the claims register and artefact freshness exist.
+
 ## 1. Purpose
 
 A lead agent that supervises subagents, background jobs and services loses track of them in ways the
@@ -59,9 +64,9 @@ model, reads neither file, and uses its own message types. The two are complemen
 
 ## 4. What the host provides
 
-Paths are relative to the oh-my-pi checkout the host facts were recorded against; `CA` is
-`packages/coding-agent/src`. The CLI version and the evidence behind each row are in
-[docs/host-contract.md](docs/host-contract.md).
+Paths are relative to the oh-my-pi source at the version named in
+[docs/host-contract.md](docs/host-contract.md); `CA` is `packages/coding-agent/src`. The recorded
+evidence behind each row is in that file.
 
 ### 4.1 Verified in source
 
@@ -172,9 +177,10 @@ first record points at the ledger it came from. Nothing is copied.
 
 ### 6.2 Record envelope
 
-One JSON object per line, at most 4 KiB. Every line carries the envelope `v`, `seq`, `ts` and `type`;
-a line in `agents/<agentId>.jsonl` also carries `agent`, and a line in `run.jsonl` does not: there,
-where a record names an agent, `agent` is a payload field of `lifecycle` and `claim`.
+One JSON object per line, at most 4 KiB. Every line carries the envelope `v`, `seq`, `ts` and `type`,
+plus `textBlobs` or `jsonBlobs` when a value was spilled to `blobs/` to fit; a line in
+`agents/<agentId>.jsonl` also carries `agent`, and a line in `run.jsonl` does not: there, where a
+record names an agent, `agent` is a payload field of `lifecycle` and `claim`.
 
 ```json
 {"v":1,"seq":41,"ts":1796629862123,"agent":"Router","type":"settled","stopReason":"stop","requests":203,"toolCalls":117}
@@ -182,8 +188,9 @@ where a record names an agent, `agent` is a payload field of `lifecycle` and `cl
 
 `seq` is per file, starts at 1 and equals the line number. Only the writer repairs a torn tail: on
 open it truncates an unterminated last line and numbers from the last complete one. A reader never
-consumes bytes past the last newline; a sequence gap stops it at the last good line of that file and
-reports it. `ts` is epoch milliseconds. Evidence is always cited as `file:line`.
+consumes bytes past the last newline, so an unterminated tail is simply not read; a sequence gap or an
+oversize line stops it at the last good record of that file and is reported as torn. `ts` is epoch
+milliseconds. Evidence is always cited as `file:line`.
 
 ### 6.3 Agent facts (`agents/<agentId>.jsonl`)
 
@@ -287,7 +294,7 @@ An event has a `name`, a `key` (`<name>:<subject>`), a typed `payload` and a del
 |---|---|---|---|
 | `agent_stopped` | `agentId`, `reason`, `source`, `requests`, `budget?`, `tip?`, `handoverFile?`, `detail?` | inline, note or wake ([§9.1](#91-why-an-agent-stopped)) | the agent runs again |
 | `handover` | `agentId`, `sha`, `branch`, `status`, `dirty`, `summary`, `claims[]` | wake | the lead acknowledges it, or the tip moves (then `stale`) |
-| `stalled` | `agentId`, `minutes`, `justification?`, `currentTool?` | wake | a justification covers the agent, or any activity |
+| `stalled` | `agentId`, `minutes`, `justification?: { at, reason, minutes }`, `currentTool?` | wake | a justification covers the agent, or any activity |
 | `stall_justified` (subject `<agentId>@<fact time>`) | `agentId`, `reason`, `minutes` | note | never (a fact, not a condition) |
 | `tip_moved` | `worktree`, `ref`, `from`, `to`, `agentId?` | note | never (a change, not a condition) |
 | `service_exited` | `name`, `state`, `exitCode?`, `exitReason?` | ledger only when the host already showed it; wake when found by a probe | the service is ready again |
@@ -357,7 +364,9 @@ downgraded to `note`. At most six lines per delivery; the rest are counted, with
 The plugin returns no `block`, no `cancel` and no `decision: "block"`. Its one way to extend a turn is
 the reply gate: `session_stop` returning `continue: true` at most once per reply, only for a stale
 artefact embedded in that reply or for open claims that have not been listed since the list last
-changed. Setting `replyGate: off` removes it.
+changed. Setting `replyGate: off` removes it. In 0.1 no check registers with the gate, so it never
+returns `continue`; those two checks arrive with [§9.5](#95-claims-register) and
+[§9.6](#96-artefact-freshness).
 
 ## 9. Mechanisms
 
@@ -396,9 +405,10 @@ avoids repeating what the host already delivers:
 
 ### 9.2 Hand-over and checkpoint
 
-Two tools, registered for every agent and inactive in the main session. A tool-restricted subagent
-(spawned from a lead in plan mode, or with `restrictToolNames`) does not get them: it can only end
-as `completed`, and is never auto-resumed.
+Two hand-over tools and `watchdog_justify` ([§9.4](#94-stalls-and-branch-tips)), all registered for
+every agent and inactive in the main session. A tool-restricted subagent (spawned from a lead in plan
+mode, or with `restrictToolNames`) does not get them: it can only end as `completed`, and is never
+auto-resumed.
 
 ```ts
 watchdog_checkpoint({ summary: string, handoverFile?: string, sha?: string, claims?: Claim[] })
@@ -439,21 +449,23 @@ brief.
 
 ### 9.4 Stalls and branch tips
 
-Per running agent, `lastActivityAt` is the newest of: a line in its reporter file, a progress or
-lifecycle frame, and its session file's mtime. The agent's own instance tracks its activity from
-`agent_start`, `message_end`, tool calls and tool results; once `stallMinutes` (default 5) has passed
-without any and it still has `watchdog_justify` among its active tools, it steers itself once: call
+Per running agent the lead derives an activity time from the newest of: a line in its reporter file, a
+progress or lifecycle frame. The agent's own instance tracks its activity from `agent_start`,
+`message_end`, tool calls and tool results; once `stallMinutes` (default 5) has passed without any
+activity and it still has `watchdog_justify` among its active tools, it steers itself once: call
 `watchdog_justify` with a reason and the minutes it expects to stay stopped. Its `justification` fact
 covers the agent until `<fact time> + minutes`, read back from its own log even when the lead's
 snapshot lags. A worker without the tool is not asked.
 
 The lead watches every agent of the run, `waiting` included. It computes
-`due = max(lastActivityAt + stallMinutes, cover end)`, re-reads the session file's mtime before raising,
-and raises `stalled` once per episode when `due + 2 min` (`STALL_ANSWER_MINUTES`) has passed with the
-agent still `running` or `waiting`. A justification with a future cover end clears `stalled`, and while
-it covers the agent no `stalled` event is raised for that agent. Every justification also raises a
-one-off `stall_justified` note whose subject is `<agentId>@<fact time>`; it is never cleared. `minutes`
-is whole minutes since the last activity. A tool call still running at that point is reported with
+`due = max(activity + stallMinutes, cover end)` and raises `stalled` once per episode when
+`due + 2 min` (`STALL_ANSWER_MINUTES`) has passed with the agent still `running` or `waiting`. When
+that deadline is reached it re-checks the agent's session file mtime and re-derives the activity time
+from it before deciding, so a write the frames missed ends the episode; the mtime is not stored back
+into the agent's state. A justification with a future cover end clears `stalled`, and while it covers
+the agent no `stalled` event is raised for that agent. Every justification also raises a one-off
+`stall_justified` note whose subject is `<agentId>@<fact time>`; it is never cleared. `minutes` is
+whole minutes since the activity time. A tool call still running at that point is reported with
 `currentTool` set, so a long build reads differently from silence.
 
 Every tick the lead runs one `git for-each-ref refs/heads` per known worktree root and diffs the
@@ -576,8 +588,8 @@ nothing to Kata and delivers nothing the Kata plugin already delivers.
 ### 10.1 Worker tools
 
 `watchdog_checkpoint` and `watchdog_handover` ([§9.2](#92-hand-over-and-checkpoint)), and
-`watchdog_justify` ([§9.4](#94-stalls-and-branch-tips)). All three are inactive in the main session,
-and a tool-restricted worker does not receive them.
+`watchdog_justify` ([§9.4](#94-stalls-and-branch-tips)). All three are inactive in the main session
+and absent from a tool-restricted worker's tool list.
 
 ### 10.2 Lead tool
 
@@ -594,7 +606,10 @@ One tool, `watchdog`, inactive in subagents:
 | `policy` | keys of [§10.4](#104-run-policy) |
 
 Actions are registered by the feature that owns them, through
-`registerLeadAction(name, schema, handler)`.
+`registerLeadAction(name, schema, handler)`. In 0.1 only `status`, `ack`, `decision`, `question`,
+`answer` and `policy` are registered; the claim, invariant and family actions arrive with
+[§9.5](#95-claims-register), [§9.6](#96-artefact-freshness) and
+[§9.7](#97-declared-invariants).
 
 ### 10.3 Command
 

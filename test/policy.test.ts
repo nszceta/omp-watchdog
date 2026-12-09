@@ -27,13 +27,12 @@ test("the manifest declares only the live settings with the type and default of 
   const column = (name: "type" | "default" | "values") =>
     Object.fromEntries(Object.entries(declared).map(([key, schema]) => [key, schema[name]]));
 
-  // `enabled` plus the policy keys a consumer reads outside the run policy table.
+  // `enabled` plus the policy keys a production consumer reads today.
   expect(Object.keys(declared).sort()).toEqual([
     "enabled",
     "replyGate",
     "stallMinutes",
     "tickSeconds",
-    "unsupportedHostAccess",
     "wakeBurst",
     "wakePerTenMinutes",
   ]);
@@ -42,7 +41,6 @@ test("the manifest declares only the live settings with the type and default of 
     replyGate: "continue",
     stallMinutes: 5,
     tickSeconds: 15,
-    unsupportedHostAccess: "off",
     wakeBurst: 2,
     wakePerTenMinutes: 4,
   });
@@ -51,13 +49,11 @@ test("the manifest declares only the live settings with the type and default of 
     replyGate: "enum",
     stallMinutes: "number",
     tickSeconds: "number",
-    unsupportedHostAccess: "enum",
     wakeBurst: "number",
     wakePerTenMinutes: "number",
   });
   expect(column("values")).toEqual({
     replyGate: ["continue", "off"],
-    unsupportedHostAccess: ["off", "on"],
   });
 });
 

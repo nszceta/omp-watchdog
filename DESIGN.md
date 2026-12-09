@@ -61,7 +61,7 @@ model, reads neither file, and uses its own message types. The two are complemen
 6. **Degrade visibly.** Each host capability is probed. A missing one turns its feature off and says so
    in `/watchdog doctor`; it never fails silently and never takes the session down.
 7. **Cheap.** One timer per session. No model calls. No file contents in the ledger, and no command
-   line unless a worker cites one as claim evidence.
+   line unless a worker cites one as claim evidence or the lead sets `acceptanceCommands`.
 
 ## 4. What the host provides
 
@@ -737,7 +737,7 @@ through arguments or `Runtime`, so it runs under `bun test` without omp.
 
 The ledger holds paths, counts, timestamps, ids, short hashes, and the text a worker passed to the
 worker tools. It holds no file contents, no prompts and no model output; a command line is stored
-only when a worker cites one as the evidence behind a claim. Host error
+only as the evidence behind a claim or as an `acceptanceCommands` policy entry. Host error
 strings are stored verbatim, capped at 300 characters. Nothing leaves the machine.
 
 ## 14. Testing

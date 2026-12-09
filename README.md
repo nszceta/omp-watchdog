@@ -168,7 +168,8 @@ bun run check
 ```
 
 `bun run smoke` runs one isolated print-mode session against a pinned model, and `bun run smoke:host`
-re-runs the host contract; both spend model tokens. For a one-off run without installing:
+re-runs the host contract; both spend model tokens. The default is `opencode-go/deepseek-v4.1-flash`;
+set `WATCHDOG_SMOKE_MODEL` to run them on another model. For a one-off run without installing:
 
 ```sh
 omp --extension ./src/index.ts

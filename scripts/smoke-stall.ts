@@ -6,7 +6,7 @@ import type { LedgerRecord } from "../src/ledger/records.ts";
 import { loadState } from "../src/ledger/state.ts";
 import { ompOnPath, requireSupported, supportedRange } from "./host-version.ts";
 
-const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
+const model = process.env.WATCHDOG_SMOKE_MODEL ?? "opencode-go/deepseek-v4.1-flash";
 // One limit for the host's own cut-off and for this script's wait; they must not drift.
 const maxTime = 180;
 const deadline = maxTime * 1000;
@@ -36,13 +36,13 @@ writeFileSync(
   config,
   "autoResume: false\nadvisor: {enabled: false}\ntask: {eager: false, isolation: {enabled: false}}\nasync: {enabled: false}\ntodo: {eager: false, backend: native}\n",
 );
-// The plugin reads project overrides, so the run needs no install. A one-minute
-// stall and a five-second tick are the shortest observable form of the workflow.
+// The plugin reads project overrides, so the run needs no install. Fifteen seconds keeps the ask
+// inside the child's first command even though the host backgrounds a long call after a minute.
 mkdirSync(join(work, ".omp"), { recursive: true });
 writeFileSync(
   join(work, ".omp", "plugin-overrides.json"),
   JSON.stringify({
-    settings: { "omp-watchdog": { stallMinutes: 1, tickSeconds: 5, replyGate: "off" } },
+    settings: { "omp-watchdog": { stallMinutes: 0.25, tickSeconds: 2, replyGate: "off" } },
   }),
 );
 // Pin the child's model in its definition: the host disables per-call model overrides by default.
@@ -50,7 +50,7 @@ const agents = join(work, ".omp", "agents");
 mkdirSync(agents, { recursive: true });
 writeFileSync(
   join(agents, "stall-child.md"),
-  `---\nname: stall-child\ndescription: Stays silent inside one live turn until the watchdog asks for a justification\nmodel: ${JSON.stringify(model)}\n---\nYour only action is to call bash once with the command \`sleep 70\` and let it finish. Do not call another tool until the watchdog steers you. When the watchdog asks you to justify your stop, call watchdog_justify exactly once with a reason of at least ten characters and 2 minutes, then reply done.\n`,
+  `---\nname: stall-child\ndescription: Stays silent inside one live turn until the watchdog asks for a justification\nmodel: ${JSON.stringify(model)}\n---\nCall bash once with the command \`sleep 70\` and let it finish. Then make no tool call at all until a watchdog message arrives; never call \`wait\`. When the watchdog asks you to justify your stop, your next tool call must be watchdog_justify with the reason "Paused deliberately for the smoke test." and minutes 2. After that call, reply done.\n`,
 );
 const task = {
   context:

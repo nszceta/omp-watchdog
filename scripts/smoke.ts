@@ -5,7 +5,7 @@ import { readFrom } from "../src/ledger/log.ts";
 import { loadState } from "../src/ledger/state.ts";
 import { ompOnPath, requireSupported, supportedRange } from "./host-version.ts";
 
-const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
+const model = process.env.WATCHDOG_SMOKE_MODEL ?? "opencode-go/deepseek-v4.1-flash";
 const installed = ompOnPath();
 assert(installed, `Install an omp in ${supportedRange} and configure model credentials`);
 const { command } = requireSupported(installed);

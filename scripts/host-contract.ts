@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import type { Observation } from "../test/host/probe-extension.ts";
 import { ompOnPath, requireSupported, supportedRange } from "./host-version.ts";
 
-const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
+const model = process.env.WATCHDOG_SMOKE_MODEL ?? "opencode-go/deepseek-v4.1-flash";
 const extension = resolve("test/host/probe-extension.ts");
 // bun run prepends the peer's development CLI; test the operator's installed binary.
 const installed = ompOnPath();

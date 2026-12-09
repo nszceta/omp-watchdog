@@ -19,6 +19,22 @@ function cli(report: string): string {
   return command;
 }
 
+/** A stand-in CLI that fails, with `message` on stderr and nothing on stdout. */
+function brokenCli(message: string, status: number): string {
+  const dir = mkdtempSync(join(tmpdir(), "omp-version-"));
+  dirs.push(dir);
+  const command = join(dir, "omp");
+  writeFileSync(command, `#!/bin/sh\necho ${JSON.stringify(message)} >&2\nexit ${status}\n`);
+  chmodSync(command, 0o755);
+  return command;
+}
+
+test("reports a broken CLI instead of a blank version", () => {
+  expect(() => requireSupported(brokenCli("cannot load settings", 3))).toThrow(
+    "omp --version exited 3: cannot load settings",
+  );
+});
+
 test("accepts the minimum supported release and later 19.x ones", () => {
   for (const version of ["19.4.8", "19.4.9", "19.5.0"]) {
     const command = cli(`omp/${version}`);

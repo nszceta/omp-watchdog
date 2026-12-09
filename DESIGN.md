@@ -1,8 +1,18 @@
 # omp-watchdog design
 
-Status: design. No code exists yet. Host facts were read from the oh-my-pi source at tag `v19.4.8`;
-[§4](#4-what-the-host-provides) separates what was verified in source from what still has to be proven
-against a running omp.
+Status: 0.1 ships the ledger ([§6](#6-ledger)), delivery ([§8](#8-delivery-and-advisory-hygiene)) and
+the stop, hand-over, stall and tip mechanisms ([§9.1](#91-why-an-agent-stopped),
+[§9.2](#92-hand-over-and-checkpoint), [§9.4](#94-stalls-and-branch-tips)), services
+([§9.9](#99-services)) and the decisions and questions register
+([§9.12](#912-decisions-and-open-questions)). Auto-resume ([§9.3](#93-request-budget)), the claims
+register ([§9.5](#95-claims-register)), artefact freshness ([§9.6](#96-artefact-freshness)), declared
+invariants ([§9.7](#97-declared-invariants)), worktree ownership
+([§9.8](#98-worktree-ownership)), memory pressure ([§9.10](#910-memory-pressure)), model fallback
+([§9.11](#911-refusals-and-model-choice)) and the Kata bridge
+([§9.13](#913-kata-bridge-optional)) remain design only.
+
+The host facts live in [docs/host-contract.md](docs/host-contract.md), recorded against the CLI
+version named there; [§4](#4-what-the-host-provides) separates what holds from what the host refuses.
 
 ## 1. Purpose
 
@@ -49,7 +59,9 @@ model, reads neither file, and uses its own message types. The two are complemen
 
 ## 4. What the host provides
 
-Paths are relative to the oh-my-pi repository at `v19.4.8`; `CA` is `packages/coding-agent/src`.
+Paths are relative to the oh-my-pi checkout the host facts were recorded against; `CA` is
+`packages/coding-agent/src`. The CLI version and the evidence behind each row are in
+[docs/host-contract.md](docs/host-contract.md).
 
 ### 4.1 Verified in source
 
@@ -72,7 +84,7 @@ Paths are relative to the oh-my-pi repository at `v19.4.8`; `CA` is `packages/co
 | Spawn-time model | `before_subagent_spawn` handler may return `{ model?, note? }`. | `CA/extensibility/extensions/types.ts:1337` |
 | Where a session lives | `ctx.sessionManager.getArtifactsDir()` is the **root** session's artefacts directory for every agent in a spawn tree: a subagent's session manager adopts its parent's artefact manager. The root's directory is its session file path without `.jsonl`. A subagent's session file is `<root dir>/<id>.jsonl` at depth 1 and `<root dir>/<parentId>/<parentId>.<id>.jsonl` below; its header carries `parentSession` and `forkTrigger: "task"`. | `CA/session/session-manager.ts:213-216,3980-3987`, `CA/task/executor.ts:5304,5903-5905`, `CA/internal-urls/registry-helpers.ts:68-70`, `CA/session/session-entries.ts:136-161` |
 | Plugin settings | `getPluginSettings(name, cwd)` from `@oh-my-pi/pi-coding-agent/extensibility/plugins`. | `CA/extensibility/plugins/loader.ts:495` |
-| Depth-two artefact root | `getArtifactsDir()` is the same directory in Main and its grandchild. | [19.4.8 host contract](docs/host-contract.md): the grandchild's file is `<root>/Branch/Branch.Leaf.jsonl`, but its artefact directory is `<root>`. |
+| Depth-two artefact root | `getArtifactsDir()` is the same directory in Main and its grandchild. | [Host contract](docs/host-contract.md): the grandchild's file is `<root>/Branch/Branch.Leaf.jsonl`, but its artefact directory is `<root>`. |
 | Self-steer | A worker can send itself `pi.sendUserMessage(text, { deliverAs: "steer", attribution: "agent" })`. | Branch's later provider context contained the exact agent-attributed marker. |
 | Refusal detail in a worker | The worker's `message_end` handler sees the provider's `stopDetails`. | A controlled wire refusal produced `stopReason: "error"` and `stopDetails.type: "refusal"` in a restricted scout. |
 | Post-compaction note | A `nextTurn` message sent from `session_compact` reaches the resumed request before the auto-continue. | `session.compacting` → `session_compact` → send; the provider context contained summary → note → auto-continue. |
@@ -82,9 +94,10 @@ Paths are relative to the oh-my-pi repository at `v19.4.8`; `CA` is `packages/co
 
 ### 4.2 Assumptions disproved by the host contract
 
-These assumptions were false on omp 19.4.8. The design uses the fallback in each row.
+These assumptions were false on the host named in [docs/host-contract.md](docs/host-contract.md). The
+design uses the fallback in each row.
 
-| False on omp 19.4.8 (observed reason) | Design fallback |
+| False on the recorded host (observed reason) | Design fallback |
 |---|---|
 | Main receives nested lifecycle and progress frames. Main saw only `Branch`; `Branch` saw both channels for `Branch.Leaf`. | Read the nested agent's own reporter file ([§6.1](#61-layout)). |
 | A deep-imported `IrcBus.global()` reaches live host agents. The plain import could not load `@oh-my-pi/pi-utils`; sending through the packaged peer returned `failed: Unknown agent "Branch"` while Branch was running. | Treat `message_agent` as missing: suggest the resume to the lead instead of sending it. |
@@ -159,15 +172,18 @@ first record points at the ledger it came from. Nothing is copied.
 
 ### 6.2 Record envelope
 
-One JSON object per line, at most 4 KiB:
+One JSON object per line, at most 4 KiB. Every line carries the envelope `v`, `seq`, `ts` and `type`;
+a line in `agents/<agentId>.jsonl` also carries `agent`, and a line in `run.jsonl` does not: there,
+where a record names an agent, `agent` is a payload field of `lifecycle` and `claim`.
 
 ```json
 {"v":1,"seq":41,"ts":1796629862123,"agent":"Router","type":"settled","stopReason":"stop","requests":203,"toolCalls":117}
 ```
 
-`seq` is per file, starts at 1 and equals the line number; a gap means a torn write, and the reducer
-stops at the last good line of that file and reports it. `ts` is epoch milliseconds. Evidence is always
-cited as `file:line`.
+`seq` is per file, starts at 1 and equals the line number. Only the writer repairs a torn tail: on
+open it truncates an unterminated last line and numbers from the last complete one. A reader never
+consumes bytes past the last newline; a sequence gap stops it at the last good line of that file and
+reports it. `ts` is epoch milliseconds. Evidence is always cited as `file:line`.
 
 ### 6.3 Agent facts (`agents/<agentId>.jsonl`)
 
@@ -180,6 +196,7 @@ cited as `file:line`.
 | `write` | `toolCallId`, `tool`, `path` | a file tool result that is not an error; one fact per target path (`edit` may name several) |
 | `observed` | `invariant`, `value`, `toolCallId?`, `path?`, `line?` | a bound value seen ([§9.7](#97-declared-invariants)) |
 | `budget_warned` | `requests`, `budget` | the warning was sent |
+| `justification` | `reason`, `minutes` | `watchdog_justify` |
 | `checkpoint` | `summary`, `handoverFile?`, `sha?`, `claims?` | `watchdog_checkpoint` |
 | `handover` | `status`, `sha`, `branch`, `dirty`, `summary`, `handoverFile?`, `claims` | `watchdog_handover` |
 
@@ -270,7 +287,8 @@ An event has a `name`, a `key` (`<name>:<subject>`), a typed `payload` and a del
 |---|---|---|---|
 | `agent_stopped` | `agentId`, `reason`, `source`, `requests`, `budget?`, `tip?`, `handoverFile?`, `detail?` | inline, note or wake ([§9.1](#91-why-an-agent-stopped)) | the agent runs again |
 | `handover` | `agentId`, `sha`, `branch`, `status`, `dirty`, `summary`, `claims[]` | wake | the lead acknowledges it, or the tip moves (then `stale`) |
-| `stalled` | `agentId`, `minutes`, `currentTool?` | wake | any activity |
+| `stalled` | `agentId`, `minutes`, `justification?`, `currentTool?` | wake | a justification covers the agent, or any activity |
+| `stall_justified` (subject `<agentId>@<fact time>`) | `agentId`, `reason`, `minutes` | note | never (a fact, not a condition) |
 | `tip_moved` | `worktree`, `ref`, `from`, `to`, `agentId?` | note | never (a change, not a condition) |
 | `service_exited` | `name`, `state`, `exitCode?`, `exitReason?` | ledger only when the host already showed it; wake when found by a probe | the service is ready again |
 | `service_unreachable` | `name`, `port`, `cwdMissing` | wake | the port answers and the directory exists |
@@ -411,19 +429,32 @@ The effective budget `B` per agent follows the host's rule ([§4.1](#41-verified
   - `resume`: send the standard resume message, only if a `checkpoint` or `handover` fact exists since
     the last start, the agent is not isolated, and `resumes < maxAutoResumes` (default 2). The stop is
     then recorded without waking the lead. Sending needs the `message_agent` capability
-    ([§4.3](#43-gaps)). On omp 19.4.8 the extension's deep import fails, and a bundled copy
-    does not share the host bus. Even with `unsupportedHostAccess: on`, the policy behaves as
-    `notify`. A failed send wakes the lead.
+    ([§4.3](#43-gaps)). The deep import fails on the host named in
+    [docs/host-contract.md](docs/host-contract.md), and a bundled copy does not share the host bus.
+    Even with `unsupportedHostAccess: on`, the policy behaves as `notify`. A failed send wakes the
+    lead.
 
 The plugin never resumes after `refused`, `error`, `aborted`, `crashed` or `no_work`: it cannot see the
 brief.
 
 ### 9.4 Stalls and branch tips
 
-Per running agent, `lastActivityAt` is the newest of: a progress frame, a line in its reporter file,
-its session file's mtime. `stalled(minutes)` fires once when that is older than `stallMinutes`
-(default 10). A `waiting` agent is not stalled. A single tool call running longer than the threshold is
-reported with `currentTool` set, so a long build reads differently from silence.
+Per running agent, `lastActivityAt` is the newest of: a line in its reporter file, a progress or
+lifecycle frame, and its session file's mtime. The agent's own instance tracks its activity from
+`agent_start`, `message_end`, tool calls and tool results; once `stallMinutes` (default 5) has passed
+without any and it still has `watchdog_justify` among its active tools, it steers itself once: call
+`watchdog_justify` with a reason and the minutes it expects to stay stopped. Its `justification` fact
+covers the agent until `<fact time> + minutes`, read back from its own log even when the lead's
+snapshot lags. A worker without the tool is not asked.
+
+The lead watches every agent of the run, `waiting` included. It computes
+`due = max(lastActivityAt + stallMinutes, cover end)`, re-reads the session file's mtime before raising,
+and raises `stalled` once per episode when `due + 2 min` (`STALL_ANSWER_MINUTES`) has passed with the
+agent still `running` or `waiting`. A justification with a future cover end clears `stalled`, and while
+it covers the agent no `stalled` event is raised for that agent. Every justification also raises a
+one-off `stall_justified` note whose subject is `<agentId>@<fact time>`; it is never cleared. `minutes`
+is whole minutes since the last activity. A tool call still running at that point is reported with
+`currentTool` set, so a long build reads differently from silence.
 
 Every tick the lead runs one `git for-each-ref refs/heads` per known worktree root and diffs the
 result. A change is `tip_moved`, attributed to the agent whose worktree has that branch checked out.
@@ -544,7 +575,9 @@ nothing to Kata and delivers nothing the Kata plugin already delivers.
 
 ### 10.1 Worker tools
 
-`watchdog_checkpoint` and `watchdog_handover` ([§9.2](#92-hand-over-and-checkpoint)).
+`watchdog_checkpoint` and `watchdog_handover` ([§9.2](#92-hand-over-and-checkpoint)), and
+`watchdog_justify` ([§9.4](#94-stalls-and-branch-tips)). All three are inactive in the main session,
+and a tool-restricted worker does not receive them.
 
 ### 10.2 Lead tool
 
@@ -578,7 +611,7 @@ Defaults come from plugin settings; a `policy` record overrides them for the run
 | `onBudgetStop` | `notify` | `notify` or `resume` |
 | `maxAutoResumes` | `2` | per agent |
 | `budgetWarnFraction` | `0.8` | of the effective budget |
-| `stallMinutes` | `10` | |
+| `stallMinutes` | `5` | |
 | `refusalFallback` | `suggest` | `suggest` or `apply` |
 | `refusalFallbackModels` | empty | ordered model selectors |
 | `acceptanceCommands` | `kata close`, `git merge`, `gh pr merge` | argv prefixes |
@@ -586,6 +619,13 @@ Defaults come from plugin settings; a `policy` record overrides them for the run
 | `wakeBurst`, `wakePerTenMinutes` | `2`, `4` | |
 | `tickSeconds` | `15` | |
 | `unsupportedHostAccess` | `off` | `on` allows the one deep import of [§9.3](#93-request-budget) |
+
+The plugin settings declare `enabled`, `replyGate`, `stallMinutes`, `tickSeconds`,
+`unsupportedHostAccess`, `wakeBurst` and `wakePerTenMinutes`. Seven keys in this table are policy-only
+in 0.1 — `onBudgetStop`, `maxAutoResumes`, `budgetWarnFraction`, `refusalFallback`,
+`refusalFallbackModels`, `acceptanceCommands` and `unsupportedHostAccess`: no mechanism reads them yet,
+and a `policy` record that sets one changes no behaviour. `unsupportedHostAccess` is read only by the
+opt-in bus probe ([§4.3](#43-gaps)), which the plugin does not call.
 
 ## 11. Module layout
 

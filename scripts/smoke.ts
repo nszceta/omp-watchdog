@@ -3,16 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readFrom } from "../src/ledger/log.ts";
 import { loadState } from "../src/ledger/state.ts";
+import { ompOnPath, requireSupported, supportedRange } from "./host-version.ts";
 
 const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
-const omp = Bun.which("omp", {
-  PATH:
-    process.env.PATH?.split(":")
-      .filter((p) => !p.endsWith("/node_modules/.bin"))
-      .join(":") ?? "",
-});
-assert(omp, "Install omp 19.4.8 and configure model credentials");
-assert.equal(Bun.spawnSync([omp, "--version"]).stdout.toString().trim(), "omp/19.4.8");
+const installed = ompOnPath();
+assert(installed, `Install an omp in ${supportedRange} and configure model credentials`);
+const { command } = requireSupported(installed);
 mkdirSync(".omp", { recursive: true });
 const work = mkdtempSync(resolve(".omp/smoke-"));
 const sessions = join(work, "sessions");
@@ -37,7 +33,7 @@ const task = {
 };
 const child = Bun.spawn(
   [
-    omp,
+    command,
     "-p",
     "--no-extensions",
     "-e",

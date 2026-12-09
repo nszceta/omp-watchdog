@@ -90,7 +90,7 @@ export function probeCapabilities(
     nested_bus: {
       status: "missing",
       reason: bus
-        ? "On omp 19.4.8 nested subagent frames reach their parent session only (docs/host-contract.md)"
+        ? "On the supported hosts nested subagent frames reach their parent session only (docs/host-contract.md)"
         : "No pi.events.on",
     },
     self_steer: surface(typeof pi.sendUserMessage === "function", "No pi.sendUserMessage"),

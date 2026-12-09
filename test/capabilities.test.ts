@@ -74,7 +74,7 @@ test("probing reports working surfaces without registering a timer, subscription
   expect(seen.subagent_bus.status).toBe("available");
   expect(seen.self_steer.status).toBe("available");
   expect(seen.nested_bus.status).toBe("missing");
-  expect(seen.nested_bus.reason).toContain("19.4.8");
+  expect(seen.nested_bus.reason).toContain("docs/host-contract.md");
   expect(seen.nested_bus.reason).toContain("parent session only");
   expect(host.intervalsCreated).toBe(0);
   expect(host.busListeners.size).toBe(0);

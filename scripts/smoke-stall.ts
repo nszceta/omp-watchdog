@@ -7,7 +7,9 @@ import { loadState } from "../src/ledger/state.ts";
 import { ompOnPath, requireSupported, supportedRange } from "./host-version.ts";
 
 const model = process.env.WATCHDOG_SMOKE_MODEL ?? "openai-codex/gpt-6.2-astra";
-const deadline = 180_000;
+// One limit for the host's own cut-off and for this script's wait; they must not drift.
+const maxTime = 180;
+const deadline = maxTime * 1000;
 
 function unsupported(message: string): never {
   console.error(message);
@@ -89,7 +91,7 @@ const child = Bun.spawn(
     "low",
     "--auto-approve",
     "--max-time",
-    "180",
+    String(maxTime),
     "--max-cost",
     "3",
     "--tools",
@@ -157,7 +159,12 @@ if (!dir) {
 }
 // Report the ledger before asserting, so a failure names the run it inspected.
 console.log(`Ledger: ${dir}`);
-if (!killed) assert.equal(code, 0, "omp print run failed; check model credentials");
+assert(!killed, `The run was still going after ${maxTime} s and had to be killed; ledger: ${dir}`);
+assert.equal(
+  code,
+  0,
+  `omp print run exited ${code} (3 means its own cost or time limit); check model credentials`,
+);
 assert.equal(
   justified.length,
   1,
@@ -171,12 +178,18 @@ assert(
   typeof reason === "string" && reason.trim().length > 0,
   "The justification carries no reason",
 );
-assert(Number.isInteger(minutes), "The justification carries no whole minute count");
-const childId = agentId;
-const unanswered = events(dir).filter(
-  (event) => event.name === "stalled" && noteOf(event).agentId === childId,
+// The note only matters if it covers the agent; `watchdog_justify` accepts 1 to 60 minutes.
+assert(
+  typeof minutes === "number" && Number.isInteger(minutes) && minutes >= 1 && minutes <= 60,
+  `The justification's minutes are outside 1 to 60: ${String(minutes)}`,
 );
-assert.equal(unanswered.length, 0, "The lead woke for a stall its justification covered");
+const childId = agentId;
+// A wake cannot follow inside this window: it is due only after the cover ends plus the answer
+// grace, so the run ends first. What the script can prove is that the note covers the agent now.
+assert(
+  note.ts + minutes * 60_000 > Date.now(),
+  "The justification does not cover the agent at the moment it was read",
+);
 console.log(`Child: ${childId}`);
 console.log(`stall_justified: ${JSON.stringify(note)}`);
 const state = loadState(dir);

@@ -77,6 +77,7 @@ Paths are relative to the oh-my-pi source of the installed host that the contrac
 | Subagent start and end | `pi.events.on("task:subagent:lifecycle")`, payload `{ id, agent, agentSource, description?, status: "started" \| "completed" \| "failed" \| "aborted", sessionFile?, parentToolCallId?, index, detached? }`. No reason field. | `CA/task/session-observer-registry.ts:4-45` |
 | Subagent progress | `"task:subagent:progress"`, `progress: AgentProgress` with `requests`, `currentTool`, `currentToolStartMs`, `contextTokens`, `toolCount`, `status`. | same file; `packages/wire/src/index.ts` |
 | Terminal detail | The `task` tool result: `details.results[]: SingleResult` with `exitCode`, `aborted?`, `abortReason?: string`, `error?: string`, `requests`. | `CA/task/task-details.ts:297-390` |
+| Parked subagents | An idle subagent is parked after a TTL: its session is disposed. `ensureLive(id)` rebuilds it from its transcript, re-runs `session_start` in every extension and replays `before_agent_start` with `reason: "revive"`; `agent_start` fires only when a turn runs. Focusing a parked agent in the TUI rebuilds it without a turn; a message rebuilds it and runs one. | `CA/task/executor.ts:4484,5030-5037,5168-5176`, `CA/task/persisted-revive.ts:581-592`, `CA/registry/agent-lifecycle.ts:491`, `CA/modes/controllers/session-focus-controller.ts:69-75`, `CA/irc/bus.ts:327` |
 | Assistant stop | `AssistantMessage.stopReason: "stop" \| "length" \| "toolUse" \| "error" \| "aborted"`, `stopDetails?: { type: string; category?; explanation? }`, `errorMessage?`. The host treats `stopReason: "error"` with `stopDetails.type` of `"refusal"` or `"sensitive"` as a classifier refusal. A refused turn is not stored as a session message: the host appends a custom entry `provider_refusal` (`stopType`, `category`, `explanation`, `errorMessage`) instead. | `packages/ai/src/types.ts:1199,1515-1517`, `CA/session/turn-recovery.ts:1983-1987`, `CA/session/provider-refusal.ts:1-13`, `CA/session/agent-session.ts:5302-5306` |
 | Request budget | Effective budget `B` for an agent: `task.agentSoftRequestBudget[agent]` when set; else `task.softRequestBudget` (default 200), capped at 100 for `scout` and `sonic` only. `B = 0` disables the guard. At `B` the host steers the agent once ("wrap up"); at `1.5 B` it forces a final `yield`; at `1.5 B + 5` it aborts. `task.maxRuntimeMs` defaults to 0 (no limit). | `CA/task/executor.ts:232-245,1907,2243-2275`, `CA/task/settings.ts:564-611` |
 | Tools for workers | A tool an extension registers is added to a subagent's tools even when the agent lists its own, unless the child is tool-restricted: the session sets `restrictToolNames`, or the parent is in plan mode. Extension handlers still run in a restricted child. | `CA/sdk.ts:4236,4994-5002`, `CA/task/structured-subagent.ts:500,742` |
@@ -199,6 +200,7 @@ milliseconds. Evidence is always cited as `file:line`.
 | `type` | Fields | Written on |
 |---|---|---|
 | `session` | `kind`, `name`, `agentDef`, `depth`, `parentId?`, `cwd`, `model`, `sessionFile`, `worktree?`, `branch?`, `head?`, `budget?`, `maxRuntimeMs?`, `isolated?` | `session_start` |
+| `started` | — | `agent_start` |
 | `request` | `n`, `stopReason`, `stopDetailsType?`, `toolCalls` | each assistant `message_end` |
 | `settled` | `stopReason`, `stopDetailsType?`, `errorMessage?` (≤ 300 chars, verbatim), `requests`, `toolCalls`, `awaitingAsyncWork` | `agent_end` that will not continue |
 | `exec` | `toolCallId`, `tool`, `cwd`, `phase: "start" \| "end"`, `isError?` | `bash` and `eval` calls |
@@ -237,7 +239,9 @@ milliseconds. Evidence is always cited as `file:line`.
 
 `state.json` is `{ v, run, agents, services, tips, artefacts, claims, invariants, decisions, questions,
 advisories, policy, cursors }`. `cursors` holds a byte offset per log file, so a restart replays only
-what it has not seen. Per agent:
+what it has not seen. `v` is the reducer version: a snapshot written by another one is discarded and
+the lead rebuilds the state by replaying every log, so a reducer fix also corrects a running ledger.
+Per agent:
 
 ```ts
 interface AgentState {
@@ -258,7 +262,10 @@ type StopReason =
 
 `waiting` is a running agent whose `currentTool` is `wait`. `settled` is an agent whose turn ended and
 which the host may still revive; `stopped` is one whose lifecycle frame was terminal. The host's own
-`idle` and `parked` are not visible ([§4.3](#43-gaps)).
+`idle` and `parked` are not visible ([§4.3](#43-gaps)). A `started` or `request` fact, a progress frame
+or a `started` lifecycle frame newer than the stop revives a `settled` or `stopped` agent. A `session`
+fact does not: the host rebuilds a parked session without running a turn when the user focuses it
+([§4.1](#41-verified-in-source)), and that activation writes one.
 
 ### 6.6 Digest
 

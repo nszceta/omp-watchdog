@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readFrom } from "./log.ts";
-import { emptyState, type LedgerState, reduce } from "./reducer.ts";
+import { emptyState, type LedgerState, reduce, STATE_VERSION } from "./reducer.ts";
 
 export function saveState(dir: string, state: LedgerState): void {
   mkdirSync(dir, { recursive: true });
@@ -21,7 +21,7 @@ export function loadState(dir: string): LedgerState | null {
   }
   try {
     const value = JSON.parse(text);
-    if (value?.v !== 1) return null;
+    if (value?.v !== STATE_VERSION) return null;
     for (const key of [
       "run",
       "agents",

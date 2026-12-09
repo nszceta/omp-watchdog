@@ -1,15 +1,26 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWatchdog } from "../../src/index.ts";
 import { openLog, readFrom } from "../../src/ledger/log.ts";
+import { loadState } from "../../src/ledger/state.ts";
 import { createFakeHost, type FakeHost } from "../fake-host.ts";
 
 const minute = 60_000;
 let root: string;
 let host: FakeHost;
+async function launch(target: FakeHost) {
+  target.artifactsDir = root;
+  await createWatchdog({
+    settings: async () => ({}),
+    budgets: () => ({ softRequestBudget: 100, agentSoftRequestBudget: {}, maxRuntimeMs: 100000 }),
+    now: target.now,
+  })(target.pi);
+  await target.emit("session_start");
+  return target;
+}
 async function start(now?: number, worker = false, steer = true) {
   host = createFakeHost({
     cwd: root,
@@ -17,13 +28,7 @@ async function start(now?: number, worker = false, steer = true) {
     ...(worker && { agent: { kind: "sub", id: "Builder", depth: 1 } }),
   });
   if (!steer) Reflect.deleteProperty(host.pi, "sendUserMessage");
-  host.artifactsDir = root;
-  await createWatchdog({
-    settings: async () => ({}),
-    budgets: () => ({ softRequestBudget: 100, agentSoftRequestBudget: {}, maxRuntimeMs: 100000 }),
-    now: host.now,
-  })(host.pi);
-  await host.emit("session_start");
+  await launch(host);
 }
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "watchdog-stall-"));
@@ -200,6 +205,73 @@ test("a settled or stopped agent does not stall", async () => {
   });
   await host.advance(20 * minute);
   expect(stalls()).toMatchObject([{ key: "stalled:StillWaiting" }]);
+});
+
+// A subagent finishes and is parked; focusing it rebuilds its session without a turn.
+async function parkAndRebuild() {
+  const parked = { cwd: root, agent: { kind: "sub", id: "Parked", depth: 1 } } as const;
+  const finished = await launch(createFakeHost({ ...parked, now: host.now() }));
+  await finished.emit("agent_start");
+  await finished.emit("message_end", {
+    message: { role: "assistant", stopReason: "stop", content: [] },
+  });
+  await finished.emit("agent_end", { willContinue: false });
+  await finished.emit("session_shutdown");
+  expect(finished.errors).toEqual([]);
+  await host.advance(minute);
+  return launch(createFakeHost({ ...parked, now: host.now() }));
+}
+
+test("a parked subagent rebuilt without a turn stays stopped until its next turn starts", async () => {
+  const rebuilt = await parkAndRebuild();
+  await host.advance(20 * minute);
+  expect(stalls()).toEqual([]);
+  const notice = records().filter((r) => "key" in r && r.key === "agent_stopped:Parked");
+  expect(notice[0]).toMatchObject({ type: "event", name: "agent_stopped" });
+  expect(notice.some((r) => r.type === "event_state" && r.state === "cleared")).toBe(false);
+
+  await rebuilt.advance(20 * minute);
+  await rebuilt.emit("agent_start"); // A message revives it.
+  await host.advance(7 * minute - 15_000);
+  expect(stalls()).toEqual([]);
+  await host.advance(15_000);
+  expect(stalls()).toMatchObject([{ key: "stalled:Parked", payload: { minutes: 7 } }]);
+  await rebuilt.emit("session_shutdown");
+  expect(rebuilt.errors).toEqual([]);
+});
+
+test("a snapshot that counted a rebuild as a run is replayed and its stall retracted", async () => {
+  await (await parkAndRebuild()).emit("session_shutdown");
+  await host.advance(15_000);
+  await host.emit("session_shutdown");
+  // What 0.1.1 left behind: the rebuild revived the agent, and its silence woke the lead.
+  const run = openLog(join(root, "watchdog/run.jsonl"), host.now);
+  const key = "stalled:Parked";
+  run.append({
+    type: "event",
+    key,
+    name: "stalled",
+    class: "wake",
+    payload: { agentId: "Parked" },
+  });
+  run.append({ type: "event_state", key, state: "sent", channel: "wake" });
+  run.append({ type: "event_state", key, state: "delivered" });
+  const file = join(root, "watchdog/state.json");
+  const snapshot = JSON.parse(readFileSync(file, "utf8"));
+  snapshot.v = 1;
+  snapshot.agents.Parked.state = "running";
+  delete snapshot.agents.Parked.stop;
+  writeFileSync(file, JSON.stringify(snapshot));
+
+  await start(host.now());
+  await host.advance(15_000);
+  const state = loadState(join(root, "watchdog"));
+  expect(state?.agents.Parked?.state).toBe("settled");
+  // Cleared after delivery: the lead is sent a retraction.
+  expect(state?.advisories[key]).toMatchObject({
+    state: "cleared",
+    retractionSentAt: expect.any(Number),
+  });
 });
 
 async function worker(steer = true) {

@@ -66,6 +66,7 @@ const agentTypes = {
     maxRuntimeMs: opt(num),
     isolated: opt(bool),
   }),
+  started: shape({}),
   request: shape({ n: num, ...stopFields }),
   settled: shape({
     ...stopFields,

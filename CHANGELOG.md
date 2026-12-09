@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A finished subagent whose parked session the host rebuilt without running a turn, as it does when
+  the user focuses the agent, no longer counts as running again. Its lead no longer gets a `stalled`
+  wake for it once the stall window passes, and the rebuild no longer clears its stop notice or an
+  unacknowledged hand-over. A worker now records a `started` fact when a turn begins; that fact, a
+  request or a host frame revives a stopped agent, and a session activation alone does not. A ledger
+  saved by 0.1.1 is rebuilt from its logs on first load, so a session that already got such a wake
+  sees it retracted.
+
 ## 0.1.1
 
 No change to the plugin's behaviour.

@@ -59,8 +59,11 @@ export interface Advisory extends Fact<"event"> {
   deliveredAt?: number;
   ackedAt?: number;
 }
+// Bump when the reducer derives different state from the same logs: loadState then
+// discards an older snapshot and the lead rebuilds it by replay.
+export const STATE_VERSION = 2;
 export interface LedgerState {
-  v: 1;
+  v: typeof STATE_VERSION;
   run: {
     origin?: Fact<"origin">;
     memory?: Fact<"memory">;
@@ -84,7 +87,7 @@ export interface LedgerState {
 }
 export function emptyState(): LedgerState {
   return {
-    v: 1,
+    v: STATE_VERSION,
     run: {},
     agents: {},
     services: {},
@@ -124,14 +127,16 @@ function updateAgent(state: LedgerState, record: AgentRecord | AgentFrame): Ledg
       };
   const terminal = agent.state === "settled" || agent.state === "stopped";
   // A second start (including activity of a revived reporter without a job row)
-  // begins a new classification window. Do not discard a same-start session fact
-  // just because the host frame and the reporter line arrived on different logs.
+  // begins a new classification window. A session fact is not a start: the host
+  // rebuilds a parked session without a turn when the user focuses it (DESIGN §4.1).
+  // Do not discard a same-start session fact just because the host frame and the
+  // reporter line arrived on different logs.
   if (
     (record.type === "lifecycle" &&
       record.status === "started" &&
       (agent.attempt.lifecycle || (terminal && record.ts > (agent.stop?.at ?? 0)))) ||
     (terminal &&
-      (record.type === "session" || record.type === "request" || record.type === "progress") &&
+      (record.type === "started" || record.type === "request" || record.type === "progress") &&
       record.ts > (agent.stop?.at ?? 0))
   ) {
     agent.attempt = { startedAt: record.ts };
@@ -269,6 +274,7 @@ function updateAgent(state: LedgerState, record: AgentRecord | AgentFrame): Ledg
 export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
   switch (record.type) {
     case "session":
+    case "started":
     case "request":
     case "settled":
     case "exec":

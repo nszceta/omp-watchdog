@@ -65,9 +65,10 @@ export async function startWorker(
   previous?: WorkerState,
 ) {
   const { host } = rt;
-  // A second session record would revive a settled agent in the reducer.
+  // One session fact per session instance: a restart or relocation keeps it.
   if (!previous) await reportSession(rt, readBudgets);
   const state: WorkerState = previous ?? { requests: 0, toolCalls: 0 };
+  host.on("agent_start", () => rt.appendAgent({ type: "started" }));
   host.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     let calls = 0;

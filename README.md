@@ -1,80 +1,158 @@
 # omp-watchdog
 
-A persistent, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. It keeps a durable
-ledger of every subagent, service and open commitment in a run, and wakes the lead on typed events
-instead of text matches.
-
-> **Status: design.** Nothing here is implemented yet. [DESIGN.md](DESIGN.md) is the specification the
-> code will be built against.
-
-## Why
-
-Supervising a long multi-agent run from inside a context window fails in recurring ways. Each of these
-happened in one session:
-
-1. **Workers stopped and the lead was not told.** One hit its request budget with the job unfinished,
-   then ended again mid-task. A user message interrupted the lead's `wait`, and after compaction the
-   worker's state was recorded as "unknown".
-2. **Watchers built from shell loops misfired.** One fired after two minutes on text in the lead's own
-   comment. One fired on a checkpoint marker rather than on completion. All of them die at the
-   3600-second tool cap and need re-arming by hand.
-3. **A stale artefact was shown as current.** A superseded render went to the user with the wrong
-   time on it. The warnings were correct but arrived after the reply, and one repeated after the fix.
-4. **Worker claims went unverified.** "Placement unchanged" was false. Measured figures, scripts that
-   were only syntax-checked, and a scratch run with a looser limit than the committed gate were never
-   checked, and nothing listed them.
-5. **Infrastructure had died.** Three services had exited, and an old server pointed at a checkout
-   that no longer existed.
-6. **Agents collided in one worktree.** A worker's sub-agents rebuilt outputs in the same scratch tree.
-7. **A model refused the job.** It was found by trial and fixed by hand.
-
-## What it does
-
-| Mechanism | Behaviour |
-|---|---|
-| Durable ledger | Per agent: state, stop reason, requests against budget, last write, branch tip, bound issue. Per run: decisions, open questions, live services. On disk, beside the session. |
-| Digest | Ten lines, re-injected after every compaction and on resume. |
-| Typed events | `agent_stopped(reason)`, `handover(sha)`, `stalled(minutes)`, `tip_moved`, `service_exited`, `memory_pressure` and others. Each fires once and needs no re-arming. |
-| Explicit hand-over | Workers call `watchdog_handover`. `watchdog_checkpoint` is recorded and never wakes the lead. |
-| Budget forecasting | At 80% of the request budget the worker is told to write its hand-over and commit. On a budget stop the lead is notified with the hand-over excerpt, or the worker is resumed, by run policy. |
-| Claims register | Every "unchanged", "verified", "tested" or measured claim is recorded with its source and stays open until the lead runs a check. Open claims are listed before acceptance and before a report. |
-| Freshness check | When the lead reads or embeds a file, it is compared with newer siblings, its sources and the branch tip, and the warning arrives in the same step. |
-| Invariants | The lead declares constants and where they appear. A command or file that uses a looser value is flagged. |
-| Worktree ownership | Which agent writes which paths; overlaps and concurrent use of one worktree are reported. |
-| Advisory hygiene | One delivery per condition, with the evidence file and line; retracted when the condition clears; rate-limited; never blocking. |
-
-## What it does not do
-
-- It makes no design decisions and gives no opinion on quality. It reports facts and what changed.
-- It edits no deliverable, branch or issue. It writes only its own ledger.
-- It restarts nothing, except a standard resume after a budget stop when the run policy allows it.
-- It runs no model and matches no free text.
-
-## Relation to other parts of omp
-
-- **The built-in advisor** (`advisor.enabled`, `WATCHDOG.md`, `WATCHDOG.yml`) is a reviewer model that
-  reads the transcript and writes notes. This plugin is unrelated to it despite the name: it runs no
-  model, reads neither file, and keeps state that survives compaction. They work together; an advisor
-  can read the ledger's digest.
-- **The Kata plugin** tracks issues and hands failed work back. This plugin does not repeat that. An
-  optional bridge reads issue metadata as typed facts.
-
-## Requirements
-
-- Oh My Pi 19.4.8 or later in the 19.x line. The host facts the design relies on were read from that
-  release.
-- Bun.
-- Linux for memory-pressure events. Everything else is platform-neutral.
+A durable, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. Version 0.1.0 keeps a
+ledger of every subagent, service and open decision in a run beside the session, and wakes the lead
+with typed events instead of leaving it to rediscover a stopped worker after a compaction. It runs no
+model and matches no free text: every event comes from a host callback, a ledger record or a `git`
+call.
 
 ## Install
 
-Not yet installable. Once released it will be distributed through the
-[nszceta/omp-plugins](https://github.com/nszceta/omp-plugins) catalogue:
+The plugin ships from the shared catalogue:
 
 ```sh
 omp plugin marketplace add https://github.com/nszceta/omp-plugins.git
 omp plugin install omp-watchdog@nszceta-plugins
 ```
+
+`/watchdog doctor` prints the capabilities the host exposes and what degrades without them.
+
+## The stall workflow
+
+This is the part to try first, because it answers the failure that is hardest to notice: a subagent
+that stops and says nothing.
+
+1. A subagent shows no activity — no assistant message, no tool call, no tool result, and a session
+   file whose mtime has not moved — for `stallMinutes` (default 5). The watchdog steers that
+   subagent's own session, once, with a message asking it to call
+   `watchdog_justify({ reason, minutes })`. The reason must be at least 10 characters and `minutes`
+   a whole number from 1 to 60.
+2. The answer is written to the subagent's ledger file. The lead reads it as a `stall_justified`
+   note naming the agent, its reason and the minutes it claims, and the claim covers that agent
+   until it runs out. A later justification that still covers the agent supersedes the ask, and
+   activity that resumes during the wait ends the episode.
+3. If nothing covers the agent, a `stalled` wake follows two minutes after the ask. The lead judges
+   the silence itself; the watchdog only reports that nothing has spoken.
+
+An episode is raised once per silent period: further ticks do not repeat the wake. The ask needs
+the host's self-steer surface. Where `sendUserMessage` is unavailable, and for subagents whose tool
+restrictions exclude `watchdog_justify`, step 1 cannot happen and the lead's `stalled` wake is the
+only report — `/watchdog doctor` shows which case applies.
+
+## What else ships in 0.1
+
+**Stop notices.** Every subagent stop is classified from host facts and raised as `agent_stopped`
+with the reason, the requests spent against the budget, the branch tip, and the hand-over file when
+there is one; the worker's own words from that file are quoted in the notice. Reasons are
+`handover`, `completed`, `no_work`, `budget`, `runtime_limit`, `refused`, `error`, `aborted` and
+`crashed`. The notice is returned inline on the `task` call that spawned the agent when that call
+is still running, arrives as a note when the host holds the task result, and wakes the lead
+otherwise. A stop that the lead's ledger already contains is not reported twice after a restart.
+
+**Hand-over and checkpoints.** `watchdog_handover({ status, sha, summary, claims, handoverFile? })`
+takes `status` as `complete`, `partial` or `blocked`; the watchdog resolves `sha` in the agent's
+worktree, records the branch, the branch tip and whether the worktree was dirty, and wakes the lead.
+A `sha` that does not resolve is refused to the worker; a `sha` that is not the tip is accepted and
+reported as such. `watchdog_checkpoint({ summary, ... })` records progress in the digest and in
+status, and never wakes the lead.
+
+**Branch tips.** Every tick the lead diffs `git for-each-ref refs/heads` for each worktree it knows
+about. A tip that moves raises `tip_moved` with the old and new commits and the agent that has that
+branch checked out; a branch that disappears shows an empty new tip. The first sighting is a
+baseline, not a move.
+
+**Services.** A `bash` call that names its process is recorded as a service, with its readiness port
+and host when it declares them. A launch-completion message then records the state, exit code and
+exit reason of each service it names. Each service is probed every four ticks over TCP with a
+one-second timeout, and its working directory is checked for existence; a service that stops
+answering raises `service_unreachable`, which wakes the lead, and clears when the port answers
+again. An exit or failure reported by the host is recorded in the run ledger as `service_exited`.
+
+**The digest.** A short `<watchdog-digest>` block of the agents, unacknowledged hand-overs, open
+claims, decisions, open questions, services and open advisory counts is injected before each agent
+start — including the start after a resume — and after every compaction. It is rewritten only when
+its content changes.
+
+**Claims.** `watchdog_handover` and `watchdog_checkpoint` require the worker to list every number
+and every "unchanged", "verified" or "tested" statement as a claim with its kind, subject and
+optionally its value, paths, base and evidence. Claims are kept in the ledger with the agent that
+declared them and appear in the digest while they are open; `watchdog status` does not print them.
+
+**The `watchdog` tool and `/watchdog`.** The lead's `watchdog` tool takes an `action`:
+`status` (sections `agents`, `decisions`, `questions`), `decision`, `question`, `answer`, `ack` for
+an advisory key, and `policy`. The `/watchdog` command shows the same status, prints the capability
+list with `doctor`, turns the watchdog off or on for the session, and sets one run-policy value:
+`/watchdog policy wakeBurst 3`.
+
+## Settings
+
+| Key | Default | Effect |
+|---|---|---|
+| `enabled` | `true` | Run the watchdog in new sessions. |
+| `stallMinutes` | `5` | Minutes without activity before an idle subagent is asked to justify its stop. |
+| `tickSeconds` | `15` | Period of the lead's timer, and of every detector that polls. |
+| `wakeBurst` | `2` | Wakes the lead may receive in a burst. |
+| `wakePerTenMinutes` | `4` | Wakes the lead may receive per ten minutes; further ones arrive as notes at the next turn. |
+| `replyGate` | `continue` | Whether the reply gate may add one continuation turn. No mechanism requests one in 0.1, so it currently changes nothing. |
+
+The `watchdog` tool's `policy` action also stores the remaining run-policy keys, which the run
+policy table in [DESIGN.md](DESIGN.md) describes. Nothing reads them yet; see below.
+
+## Host requirement
+
+Oh My Pi 19.4.8 or later in the 19.x line, on Bun. The host behaviours the plugin depends on were
+recorded against **omp 19.4.9** in [docs/host-contract.md](docs/host-contract.md); two of them do
+not hold, and both degrade the plugin rather than break it:
+
+- **Nested sessions are invisible to the lead's host events.** A depth-2 agent's lifecycle and
+  progress frames reach its own parent, not the main session. Its watchdog records still land in
+  the shared ledger, because the artifacts directory resolves to the run root at any depth, so
+  stops, hand-overs and tips are still reported; only host-level progress for the nested agent is
+  missing.
+- **Cross-agent messaging is unavailable.** The host's IRC bus lives behind a deep import that does
+  not load, and a bundled copy does not share the live bus. The plugin therefore never messages one
+  agent from another: it writes facts to the ledger and speaks to the lead's session.
+
+`/watchdog doctor` prints `available`, `degraded` or `missing` with a reason for each of
+`subagent_bus`, `nested_bus`, `self_steer`, `stop_details`, `host_budget_settings`, `worker_timers`,
+`compaction_note` and `message_agent`.
+
+## Not in 0.1
+
+These mechanisms are specified in [DESIGN.md](DESIGN.md) and not implemented. Their policy keys are
+accepted and stored; no detector reads them.
+
+- **Budget forecasting.** No warning at a fraction of the request budget, no hand-over prompt before
+  the budget ends, and no automatic resume after a budget stop. A budget stop is classified and
+  reported like any other stop.
+- **Claims register verification.** Claims are recorded, but nothing re-runs the check behind one
+  or lists unverified claims before acceptance, and the reply gate has nothing to gate.
+- **Freshness check.** Nothing compares a file the lead reads or embeds against newer sources, and
+  no stale-artefact advisory is raised.
+- **Declared invariants.** There is no way to declare a constant or have a looser value in a command
+  or file flagged.
+- **Worktree ownership.** Branch tips are tracked, but which agent writes which paths is not, so
+  overlapping writes are not reported.
+- **Memory pressure.** No memory-pressure event, on Linux or elsewhere.
+- **Refusal fallback.** A refusal is classified as `refused` and reported; no alternate model is
+  suggested or applied.
+- **Kata bridge.** No issue metadata is read.
+- **Incident replays.** No replay harness ships with the plugin.
+
+## What it never does
+
+- It makes no design decision and gives no opinion on quality. It reports facts and what changed.
+- It edits no deliverable, branch or issue, and writes only its own ledger.
+- It restarts nothing and resumes nothing.
+- It runs no model and matches no free text.
+
+## Relation to other parts of omp
+
+- **The built-in advisor** (`advisor.enabled`, `WATCHDOG.md`, `WATCHDOG.yml`) is a reviewer model
+  that reads the transcript and writes notes. This plugin is unrelated to it despite the name: it
+  runs no model, reads neither file, and keeps state that survives compaction. An advisor can read
+  the digest this plugin injects.
+- **The Kata plugin** tracks issues and hands failed work back. This plugin does not repeat that.
 
 ## Development
 
@@ -85,7 +163,8 @@ bun run typecheck
 bun run check
 ```
 
-For a one-off run without installing:
+`bun run smoke` runs one isolated print-mode session against a pinned model, and `bun run smoke:host`
+re-runs the host contract; both spend model tokens. For a one-off run without installing:
 
 ```sh
 omp --extension ./src/index.ts
@@ -94,7 +173,10 @@ omp --extension ./src/index.ts
 ## Documents
 
 - [DESIGN.md](DESIGN.md): ledger format, event table, delivery rules, each mechanism, host facts
-  (verified and unverified), limits.
+  and limits.
+- [docs/host-contract.md](docs/host-contract.md): the host behaviours 0.1 depends on, what holds,
+  and what does not, recorded against omp 19.4.9.
+- [CHANGELOG.md](CHANGELOG.md): what 0.1.0 contains.
 
 ## License
 
@@ -102,7 +184,7 @@ Copyright (C) 2026 Adam Gradzki
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, either version 3 of the License,
-or (at your option) any later version.
+or (at your option) any later version. It is released under GPL-3.0-or-later.
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
 the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the

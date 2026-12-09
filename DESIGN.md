@@ -635,12 +635,11 @@ Defaults come from plugin settings; a `policy` record overrides them for the run
 | `tickSeconds` | `15` | |
 | `unsupportedHostAccess` | `off` | `on` allows the one deep import of [§9.3](#93-request-budget) |
 
-The plugin settings declare `enabled`, `replyGate`, `stallMinutes`, `tickSeconds`,
-`unsupportedHostAccess`, `wakeBurst` and `wakePerTenMinutes`. Seven keys in this table are policy-only
-in 0.1 — `onBudgetStop`, `maxAutoResumes`, `budgetWarnFraction`, `refusalFallback`,
-`refusalFallbackModels`, `acceptanceCommands` and `unsupportedHostAccess`: no mechanism reads them yet,
-and a `policy` record that sets one changes no behaviour. `unsupportedHostAccess` is read only by the
-opt-in bus probe ([§4.3](#43-gaps)), which the plugin does not call.
+The plugin settings declare `enabled`, `replyGate`, `stallMinutes`, `tickSeconds`, `wakeBurst` and
+`wakePerTenMinutes`. The other keys in this table are policy-only in 0.1: no mechanism reads
+`onBudgetStop`, `maxAutoResumes`, `budgetWarnFraction`, `refusalFallback`, `refusalFallbackModels` or
+`acceptanceCommands`, and a `policy` record that sets one changes no behaviour. `unsupportedHostAccess`
+gates only the opt-in bus probe ([§4.3](#43-gaps)), which the plugin does not call.
 
 ## 11. Module layout
 

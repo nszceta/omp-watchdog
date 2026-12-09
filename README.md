@@ -3,8 +3,8 @@
 A durable, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. Version 0.1.0 keeps a
 ledger of every subagent, service and open decision in a run beside the session, and wakes the lead
 with typed events instead of leaving it to rediscover a stopped worker after a compaction. It runs no
-model and matches no free text: every event comes from a host callback, a ledger record, a `git` call
-or a TCP probe.
+model and matches no free text: every event comes from a host callback, a ledger record, a `git` call,
+a TCP probe or a filesystem check.
 
 ## Install
 
@@ -25,7 +25,9 @@ that stops and says nothing.
 1. A subagent shows no activity — no assistant message, no tool call, no tool result — for
    `stallMinutes` (default 5). The watchdog steers that subagent's own session, once, with a message
    asking it to call `watchdog_justify({ reason, minutes })`. The reason must be at least 10
-   characters and `minutes` a whole number from 1 to 60.
+   characters and `minutes` a whole number from 1 to 60. A tool call that is still running does not
+   count as activity: a long command inside a live turn is exactly the quiet worker this catches, and
+   the host queues the steer until the call returns.
 2. The answer is written to the subagent's ledger file. The lead reads it as a `stall_justified`
    note naming the agent, its reason and the minutes it claims, and the claim covers that agent
    until it runs out. A later justification that still covers the agent supersedes the ask, and
@@ -68,16 +70,17 @@ one-second timeout, and its working directory is checked for existence; a servic
 answering raises `service_unreachable`, which wakes the lead, and clears when the port answers
 again. An exit or failure reported by the host is recorded in the run ledger as `service_exited`.
 
-**The digest.** A short `<watchdog-digest>` block of the agents, unacknowledged hand-overs, open
-claims, decisions, open questions, services and open advisory counts is injected before each agent
-start — including the start after a resume — and after every compaction. It is rewritten only when
-its content changes.
+**The digest.** A short `<watchdog-digest>` block of the agents, unacknowledged hand-overs,
+decisions, open questions, services and open advisory counts is injected before each agent start —
+including the start after a resume — and after every compaction. It is rewritten only when its
+content changes.
 
 **Claims.** `watchdog_handover` and `watchdog_checkpoint` require the worker to list every number
 and every "unchanged", "verified" or "tested" statement as a claim with its kind, subject and
-optionally its value, paths, base and evidence. The claims ride on that hand-over or checkpoint fact
-and are reported with it; nothing promotes them into a register that tracks a claim as open in 0.1,
-and `watchdog status` prints neither the fact's claims nor one per claim.
+optionally its value, paths, base and evidence. The claims ride on that hand-over or checkpoint fact:
+the hand-over notice carries them to the lead, a checkpoint records them without a wake, and nothing
+promotes them into a register that tracks a claim as open in 0.1. Neither `/watchdog status` nor the
+digest lists them one by one.
 
 **The `watchdog` tool and `/watchdog`.** The lead's `watchdog` tool takes an `action`:
 `status` (sections `agents`, `decisions`, `questions`), `decision`, `question`, `answer`, `ack` for

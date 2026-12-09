@@ -60,7 +60,8 @@ model, reads neither file, and uses its own message types. The two are complemen
    is the lead's call.
 6. **Degrade visibly.** Each host capability is probed. A missing one turns its feature off and says so
    in `/watchdog doctor`; it never fails silently and never takes the session down.
-7. **Cheap.** One timer. No model calls. No file contents and no command lines in the ledger.
+7. **Cheap.** One timer per session. No model calls. No file contents in the ledger, and no command
+   line unless a worker cites one as claim evidence.
 
 ## 4. What the host provides
 
@@ -127,7 +128,8 @@ One extension, two roles chosen from `ctx.agent.kind` on `session_start`. The ad
 
 - **Worker role** (`kind: "sub"`): a reporter. It appends typed facts about its own session to its own
   file, exposes the worker tools, and steers itself when its silence calls for a justification. It
-  runs no timer and delivers nothing to the lead.
+  starts no timer of its own; the first periodic detector to ask for one starts the single interval
+  that then serves them all, and it delivers nothing to the lead.
 - **Lead role** (`kind: "main"`): reports its own facts like a worker, and also owns the run log, the
   reducer, the detectors, delivery and the digest.
 
@@ -453,9 +455,11 @@ Per running agent the lead derives an activity time from the newest of: a line i
 progress or lifecycle frame. The agent's own instance tracks its activity from `agent_start`,
 `message_end`, tool calls and tool results; once `stallMinutes` (default 5) has passed without any
 activity and it still has `watchdog_justify` among its active tools, it steers itself once: call
-`watchdog_justify` with a reason and the minutes it expects to stay stopped. Its `justification` fact
-covers the agent until `<fact time> + minutes`, read back from its own log even when the lead's
-snapshot lags. A worker without the tool is not asked.
+`watchdog_justify` with a reason and the minutes it expects to stay stopped. A tool call in flight is
+not activity — its start stamps the clock, so a long command reaches the threshold — and the host
+queues the steer until the call returns, which is how a live turn that is quiet inside one tool call
+gets asked. Its `justification` fact covers the agent until `<fact time> + minutes`, read back from
+its own log even when the lead's snapshot lags. A worker without the tool is not asked.
 
 The lead watches every agent of the run, `waiting` included, except itself. It computes
 `due = max(activity + stallMinutes, cover end)` and raises `stalled` once per episode when
@@ -732,7 +736,8 @@ through arguments or `Runtime`, so it runs under `bun test` without omp.
 ## 13. Privacy
 
 The ledger holds paths, counts, timestamps, ids, short hashes, and the text a worker passed to the
-worker tools. It holds no command lines, no file contents, no prompts and no model output. Host error
+worker tools. It holds no file contents, no prompts and no model output; a command line is stored
+only when a worker cites one as the evidence behind a claim. Host error
 strings are stored verbatim, capped at 300 characters. Nothing leaves the machine.
 
 ## 14. Testing

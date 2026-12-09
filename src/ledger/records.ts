@@ -89,6 +89,7 @@ const agentTypes = {
     line: opt(num),
   }),
   budget_warned: shape({ requests: num, budget: num }),
+  justification: shape({ reason: text, minutes: num }),
   checkpoint: shape({
     summary: text,
     handoverFile: opt(text),

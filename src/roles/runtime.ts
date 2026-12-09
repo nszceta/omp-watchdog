@@ -98,24 +98,30 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
       const result = await context(replies, { text });
       if (result) return { continue: true, ...result };
     });
-    let running = false;
-    host.interval(async () => {
-      if (running) return;
-      running = true;
-      try {
-        lead().scan();
-        const at = now();
-        for (const job of jobs)
-          if (at >= job.due) {
-            job.due = at + job.period;
-            await job.run();
-          }
-      } finally {
-        lead().flush();
-        running = false;
-      }
-    }, lead().state().policy.tickSeconds * 1000);
   }
+  function startTimer() {
+    let running = false;
+    host.interval(
+      async () => {
+        if (running) return;
+        running = true;
+        try {
+          deps.lead?.scan();
+          const at = now();
+          for (const job of jobs)
+            if (at >= job.due) {
+              job.due = at + job.period;
+              await job.run();
+            }
+        } finally {
+          deps.lead?.flush();
+          running = false;
+        }
+      },
+      (deps.lead?.state().policy ?? policy).tickSeconds * 1000,
+    );
+  }
+  if (deps.lead) startTimer();
   return {
     host,
     role,
@@ -160,7 +166,7 @@ export function createRuntime(host: Host, role: Role, deps: Dependencies): Runti
     },
     onRecords: (fn) => lead().onRecords(fn),
     every(seconds, fn) {
-      lead();
+      if (!deps.lead && !jobs.length) startTimer();
       const period = seconds * 1000;
       jobs.push({ period, due: now() + period, run: guarded(host.report, "every", fn) });
     },

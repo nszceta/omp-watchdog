@@ -33,6 +33,7 @@ export interface AgentState {
   worktree?: string;
   branch?: string;
   tip?: string;
+  justification?: { at: number; reason: string; minutes: number };
   checkpoint?: { at: number; sha?: string; handoverFile?: string };
   handover?: { at: number; sha: string; status: string; stale: boolean };
   issue?: string;
@@ -204,6 +205,9 @@ function updateAgent(state: LedgerState, record: AgentRecord | AgentFrame): Ledg
       attempt.warned = record;
       agent.budget = record.budget;
       break;
+    case "justification":
+      agent.justification = { at: record.ts, reason: record.reason, minutes: record.minutes };
+      break;
     case "checkpoint": {
       attempt.checkpoint = record;
       agent.checkpoint = { at: record.ts };
@@ -271,6 +275,7 @@ export function reduce(state: LedgerState, record: LedgerRecord): LedgerState {
     case "write":
     case "observed":
     case "budget_warned":
+    case "justification":
     case "checkpoint":
     case "handover":
     case "lifecycle":

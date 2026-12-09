@@ -28,7 +28,7 @@ test("worker tools report progress and observed git facts without changing anoth
     ).trim();
   const worker = createFakeHost({ cwd, agent: { kind: "sub", id: "Child", depth: 1 } }),
     lead = createFakeHost({ cwd });
-  const names = ["watchdog_checkpoint", "watchdog_handover"];
+  const names = ["watchdog_checkpoint", "watchdog_handover", "watchdog_justify"];
   try {
     git("init", "-q", "-b", "topic");
     git("commit", "--allow-empty", "-qm", "one");
@@ -138,6 +138,20 @@ test("worker tools report progress and observed git facts without changing anoth
     const detached = readFrom(file, 0).records.at(-1);
     expect(detached).toMatchObject({ type: "handover", sha: tip, tip });
     expect(detached).not.toHaveProperty("branch");
+    const reason = "Waiting for CI";
+    const beforeJustifying = readFileSync(file);
+    for (const data of [
+      { reason: "too short", minutes: 10 },
+      ...[0, 61, 1.5].map((minutes) => ({ reason, minutes })),
+    ])
+      expect((await call("watchdog_justify", data)).isError).toBe(true);
+    expect(readFileSync(file)).toEqual(beforeJustifying);
+    expect((await call("watchdog_justify", { reason, minutes: 10 })).content).toMatchObject([
+      { text: expect.stringMatching(/^[^\n]+$/) },
+    ]);
+    expect(readFrom(file, 0).records.filter((r) => r.type === "justification")).toMatchObject([
+      { reason, minutes: 10 },
+    ]);
   } finally {
     for (const host of [lead, worker]) await host.emit("session_shutdown");
     rmSync(root, { recursive: true, force: true });

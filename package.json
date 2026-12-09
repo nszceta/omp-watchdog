@@ -56,7 +56,7 @@
       "stallMinutes": {
         "type": "number",
         "description": "Minutes without activity before a running agent is reported as stalled",
-        "default": 10,
+        "default": 5,
         "min": 1,
         "step": 1
       },

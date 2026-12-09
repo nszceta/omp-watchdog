@@ -6,7 +6,7 @@ const DEFAULTS: RunPolicy = {
   onBudgetStop: "notify",
   maxAutoResumes: 2,
   budgetWarnFraction: 0.8,
-  stallMinutes: 10,
+  stallMinutes: 5,
   refusalFallback: "suggest",
   refusalFallbackModels: [],
   acceptanceCommands: ["kata close", "git merge", "gh pr merge"],
@@ -120,6 +120,6 @@ test.each<[keyof RunPolicy, unknown]>([
 
 test("a rejected value does not disturb the valid ones beside it", () => {
   const policy = defaultPolicy({ stallMinutes: -3, tickSeconds: 30 });
-  expect(policy.stallMinutes).toBe(10);
+  expect(policy.stallMinutes).toBe(5);
   expect(policy.tickSeconds).toBe(30);
 });

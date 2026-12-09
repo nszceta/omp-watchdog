@@ -1,6 +1,6 @@
 # omp-watchdog
 
-A durable, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. Version 0.1.0 keeps a
+A durable, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. Version 0.1.1 keeps a
 ledger of every subagent, service and open decision in a run beside the session, and wakes the lead
 with typed events instead of leaving it to rediscover a stopped worker after a compaction. It runs no
 model and matches no free text: every event comes from a host callback, a ledger record, a `git` call,
@@ -181,7 +181,7 @@ omp --extension ./src/index.ts
   and limits.
 - [docs/host-contract.md](docs/host-contract.md): the host behaviours 0.1 depends on, what holds,
   and what does not, recorded against omp 19.4.9.
-- [CHANGELOG.md](CHANGELOG.md): what 0.1.0 contains.
+- [CHANGELOG.md](CHANGELOG.md): what each release contains.
 
 ## License
 

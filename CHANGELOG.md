@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1
+
+No change to the plugin's behaviour.
+
+### Changed
+
+- The real-host scripts default to the DeepSeek flash model, so a smoke costs cents; set
+  `WATCHDOG_SMOKE_MODEL` to run them on another model.
+- The stall smoke asks at fifteen seconds rather than sixty. The host backgrounds a call after a
+  minute, so the child's silence never reached the old threshold and the smoke passed or failed by
+  timing; its child is now also told not to spend its turn on a no-op `wait`.
+- The host contract was regenerated under the new model. Every row reproduces; one trailing
+  observation changed, the keys the host's `edit` call carries.
+
 ## 0.1.0
 
 First release. Distributed through the `nszceta/omp-plugins` catalogue, licensed GPL-3.0-or-later.

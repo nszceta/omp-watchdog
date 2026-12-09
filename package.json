@@ -1,6 +1,6 @@
 {
   "name": "omp-watchdog",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Durable ledger, typed events and advisory hygiene for Oh My Pi lead agents",
   "type": "module",
   "license": "GPL-3.0-or-later",

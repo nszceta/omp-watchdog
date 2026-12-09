@@ -41,11 +41,12 @@ test("host_budget_settings requires a session cwd and a successful settings read
   expect(noScope.reason).toContain("cwd");
 });
 
-test("message_agent explains how to probe a new session without assuming its policy", () => {
+test("an unprobed session reports the unimplemented surface, not an internal", () => {
   const { pi, ctx } = createFakeHost();
-  const unprobed = probeCapabilities(pi, ctx).message_agent;
-  expect(unprobed.status).toBe("missing");
-  expect(unprobed.reason).toContain("probeUnsupportedHostAccess");
+  expect(probeCapabilities(pi, ctx).message_agent).toEqual({
+    status: "missing",
+    reason: "Cross-agent messaging is not wired in 0.1; no host internal is imported",
+  });
 });
 
 test("message_agent distinguishes disabled, failed and resolved private bus access", async () => {

@@ -106,7 +106,7 @@ export function probeCapabilities(
     ),
     message_agent: ircAccess.get(pi) ?? {
       status: "missing",
-      reason: "Not yet probed; call probeUnsupportedHostAccess with the session's setting",
+      reason: "Cross-agent messaging is not wired in 0.1; no host internal is imported",
     },
   };
 }

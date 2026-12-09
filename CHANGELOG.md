@@ -44,8 +44,8 @@ First release. Distributed through the `nszceta/omp-plugins` catalogue, licensed
 - Cross-agent messaging does not work on the supported host, so no message is ever sent from one
   agent to another.
 - The budget, claims, freshness, invariants, worktree ownership, memory pressure, refusal fallback,
-  Kata bridge and replay mechanisms exist only in the design. The reply gate accepts a setting but
-  no mechanism asks for a continuation turn.
-- A tool-restricted subagent does not get the worker tools, so it can only end as `completed` and
-  cannot justify a stop.
+  Kata bridge and replay mechanisms exist only in the design. The reply gate's policy key is accepted
+  but nothing registers a check, so it never extends a turn.
+- A tool-restricted subagent does not get the worker tools: it cannot record a hand-over, a
+  checkpoint or a justification, so its stop is classified from host facts alone.
 - Memory-pressure events are not implemented on any platform.

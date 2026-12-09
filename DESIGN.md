@@ -64,9 +64,9 @@ model, reads neither file, and uses its own message types. The two are complemen
 
 ## 4. What the host provides
 
-Paths are relative to the oh-my-pi source at the version named in
-[docs/host-contract.md](docs/host-contract.md); `CA` is `packages/coding-agent/src`. The recorded
-evidence behind each row is in that file.
+Paths are relative to the oh-my-pi source of the installed host that the contract records; `CA` is
+`packages/coding-agent/src`. The `file:line` column cites that source, and
+[docs/host-contract.md](docs/host-contract.md) records what the running CLI was observed to do.
 
 ### 4.1 Verified in source
 
@@ -126,8 +126,8 @@ One extension, two roles chosen from `ctx.agent.kind` on `session_start`. The ad
 (`ctx.agent.id === "advisor"`) gets neither.
 
 - **Worker role** (`kind: "sub"`): a reporter. It appends typed facts about its own session to its own
-  file, exposes the two worker tools, and steers itself at the budget threshold. It runs no timer and
-  delivers nothing to the lead.
+  file, exposes the worker tools, and steers itself when its silence calls for a justification. It
+  runs no timer and delivers nothing to the lead.
 - **Lead role** (`kind: "main"`): reports its own facts like a worker, and also owns the run log, the
   reducer, the detectors, delivery and the digest.
 
@@ -169,7 +169,7 @@ every agent of the spawn tree), so it is resumed and deleted with the session:
   run.jsonl                host observations, declarations and advisory state; written only by the lead
   state.json               reducer output; atomic replace; rebuilt by replay if missing
   digest.md                the ten-line digest
-  blobs/<sha256>.txt       text longer than 2 KiB (hand-over excerpts)
+  blobs/<sha256>.txt       text longer than the 4 KiB line, or a container as .json
 ```
 
 `<agentId>` is URI-encoded. A `/fork` or rewind creates a new session and therefore a new ledger; its
@@ -407,8 +407,8 @@ avoids repeating what the host already delivers:
 
 Two hand-over tools and `watchdog_justify` ([§9.4](#94-stalls-and-branch-tips)), all registered for
 every agent and inactive in the main session. A tool-restricted subagent (spawned from a lead in plan
-mode, or with `restrictToolNames`) does not get them: it can only end as `completed`, and is never
-auto-resumed.
+mode, or with `restrictToolNames`) does not get them: it records no hand-over or checkpoint, so its
+stop notice carries no worker summary, and it is never auto-resumed.
 
 ```ts
 watchdog_checkpoint({ summary: string, handoverFile?: string, sha?: string, claims?: Claim[] })
@@ -457,7 +457,7 @@ activity and it still has `watchdog_justify` among its active tools, it steers i
 covers the agent until `<fact time> + minutes`, read back from its own log even when the lead's
 snapshot lags. A worker without the tool is not asked.
 
-The lead watches every agent of the run, `waiting` included. It computes
+The lead watches every agent of the run, `waiting` included, except itself. It computes
 `due = max(activity + stallMinutes, cover end)` and raises `stalled` once per episode when
 `due + 2 min` (`STALL_ANSWER_MINUTES`) has passed with the agent still `running` or `waiting`. When
 that deadline is reached it re-checks the agent's session file mtime and re-derives the activity time
@@ -607,9 +607,9 @@ One tool, `watchdog`, inactive in subagents:
 
 Actions are registered by the feature that owns them, through
 `registerLeadAction(name, schema, handler)`. In 0.1 only `status`, `ack`, `decision`, `question`,
-`answer` and `policy` are registered; the claim, invariant and family actions arrive with
-[§9.5](#95-claims-register), [§9.6](#96-artefact-freshness) and
-[§9.7](#97-declared-invariants).
+`answer` and `policy` are registered; the claim actions arrive with
+[§9.5](#95-claims-register), the family actions with [§9.6](#96-artefact-freshness) and the invariant
+actions with [§9.7](#97-declared-invariants).
 
 ### 10.3 Command
 
@@ -648,7 +648,7 @@ reads only at a stop, where nothing has registered a check to answer it.
 src/index.ts              factory; picks the role
 src/policy.ts             RunPolicy and its defaults from plugin settings
 src/runtime.ts            Runtime, Detector, ToolCallFact, ToolResultFact (types only)
-src/host/                 host.ts, capabilities.ts: the only code that imports omp; unsupported.ts: the one deep import
+src/host/                 host.ts, capabilities.ts: the only code that imports omp, including its one optional deep import
 src/ledger/               records.ts (every type in §6), log.ts, reducer.ts, state.ts, digest.ts
 src/delivery/             advisories.ts, rate.ts, channel.ts
 src/roles/                lead.ts, worker.ts
@@ -731,7 +731,7 @@ through arguments or `Runtime`, so it runs under `bun test` without omp.
 
 ## 13. Privacy
 
-The ledger holds paths, counts, timestamps, ids, short hashes, and the text a worker passed to the two
+The ledger holds paths, counts, timestamps, ids, short hashes, and the text a worker passed to the
 worker tools. It holds no command lines, no file contents, no prompts and no model output. Host error
 strings are stored verbatim, capped at 300 characters. Nothing leaves the machine.
 

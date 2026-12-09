@@ -3,8 +3,8 @@
 A durable, event-driven watchdog for [Oh My Pi](https://omp.sh) lead agents. Version 0.1.0 keeps a
 ledger of every subagent, service and open decision in a run beside the session, and wakes the lead
 with typed events instead of leaving it to rediscover a stopped worker after a compaction. It runs no
-model and matches no free text: every event comes from a host callback, a ledger record or a `git`
-call.
+model and matches no free text: every event comes from a host callback, a ledger record, a `git` call
+or a TCP probe.
 
 ## Install
 
@@ -22,11 +22,10 @@ omp plugin install omp-watchdog@nszceta-plugins
 This is the part to try first, because it answers the failure that is hardest to notice: a subagent
 that stops and says nothing.
 
-1. A subagent shows no activity — no assistant message, no tool call, no tool result, and a session
-   file whose mtime has not moved — for `stallMinutes` (default 5). The watchdog steers that
-   subagent's own session, once, with a message asking it to call
-   `watchdog_justify({ reason, minutes })`. The reason must be at least 10 characters and `minutes`
-   a whole number from 1 to 60.
+1. A subagent shows no activity — no assistant message, no tool call, no tool result — for
+   `stallMinutes` (default 5). The watchdog steers that subagent's own session, once, with a message
+   asking it to call `watchdog_justify({ reason, minutes })`. The reason must be at least 10
+   characters and `minutes` a whole number from 1 to 60.
 2. The answer is written to the subagent's ledger file. The lead reads it as a `stall_justified`
    note naming the agent, its reason and the minutes it claims, and the claim covers that agent
    until it runs out. A later justification that still covers the agent supersedes the ask, and
@@ -37,7 +36,8 @@ that stops and says nothing.
 An episode is raised once per silent period: further ticks do not repeat the wake. The ask needs
 the host's self-steer surface. Where `sendUserMessage` is unavailable, and for subagents whose tool
 restrictions exclude `watchdog_justify`, step 1 cannot happen and the lead's `stalled` wake is the
-only report — `/watchdog doctor` shows which case applies.
+only report. `/watchdog doctor` shows whether the self-steer surface exists; the tool restriction is
+visible only from inside the subagent that has it.
 
 ## What else ships in 0.1
 
@@ -75,8 +75,9 @@ its content changes.
 
 **Claims.** `watchdog_handover` and `watchdog_checkpoint` require the worker to list every number
 and every "unchanged", "verified" or "tested" statement as a claim with its kind, subject and
-optionally its value, paths, base and evidence. Claims are kept in the ledger with the agent that
-declared them and appear in the digest while they are open; `watchdog status` does not print them.
+optionally its value, paths, base and evidence. The claims ride on that hand-over or checkpoint fact
+and are reported with it; nothing promotes them into a register that tracks a claim as open in 0.1,
+and `watchdog status` prints neither the fact's claims nor one per claim.
 
 **The `watchdog` tool and `/watchdog`.** The lead's `watchdog` tool takes an `action`:
 `status` (sections `agents`, `decisions`, `questions`), `decision`, `question`, `answer`, `ack` for

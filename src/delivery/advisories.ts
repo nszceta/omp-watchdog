@@ -15,7 +15,6 @@ export function startDelivery(rt: Runtime) {
   // Indexes of keys, not copies of advisory state. Rebuilt from the snapshot on activation.
   const ready = new Set<string>();
   const awaiting = new Set<string>();
-  const turnAfterNote = new Map<string, number>();
   let leaf: string | undefined;
   let scan: { head: string; next: string } | undefined;
   function classify(a: Advisory) {
@@ -40,7 +39,6 @@ export function startDelivery(rt: Runtime) {
     )
       awaiting.add(a.key);
     else awaiting.delete(a.key);
-    if (a.state !== "sent") turnAfterNote.delete(a.key);
   }
   function dispatch(keys: Iterable<string>) {
     const notes: Advisory[] = [],
@@ -50,12 +48,14 @@ export function startDelivery(rt: Runtime) {
       const a = rt.state().advisories[key];
       if (!a || a.class === "inline" || a.class === "ledger") continue;
       if (a.state === "sent") {
+        // The host queues `nextTurn` notes and injects them with the next user
+        // prompt; re-sending one queues a duplicate. Wakes are retried because
+        // the host may withhold them.
+        if ((a.sentChannel ?? a.class) === "note") continue;
         if (a.sends >= 3 || a.sentAt === undefined) continue;
-        const note = (a.sentChannel ?? a.class) === "note";
-        const since = note ? turnAfterNote.get(key) : a.sentAt;
-        if (since === undefined || tick(rt.now()) - tick(since) < 2) continue;
+        if (tick(rt.now()) - tick(a.sentAt) < 2) continue;
         // Never turn a withheld wake into a second triggerTurn.
-        (note || rt.host.isIdle() ? notes : wakes).push(a);
+        (rt.host.isIdle() ? notes : wakes).push(a);
       } else if (a.state === "raised") {
         if (a.class === "wake") {
           freshWakeAllowed ??= takeWake(rt.now(), rt.state().policy);
@@ -139,19 +139,14 @@ export function startDelivery(rt: Runtime) {
     if (message.role === "custom" && message.customType === customType) observe(message.details);
   });
   rt.host.on("agent_start", () => {
+    // A turn boundary is the earliest point a queued `nextTurn` message can be in the session.
     observeEntries();
-    for (const key of awaiting) {
-      const a = rt.state().advisories[key];
-      if (a?.state === "sent" && (a.sentChannel ?? a.class) === "note" && !turnAfterNote.has(key))
-        turnAfterNote.set(key, rt.now());
-    }
   });
   rt.onRecords((records) => {
     for (const r of records) {
       if (r.type !== "event" && r.type !== "event_state") continue;
       const a = rt.state().advisories[r.key];
       if (a) classify(a);
-      if (r.type === "event_state" && r.state === "sent") turnAfterNote.delete(r.key);
     }
     schedule();
   });

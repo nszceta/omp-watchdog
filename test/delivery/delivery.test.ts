@@ -231,20 +231,15 @@ test.each(["note", "wake"] as const)(
   },
 );
 
-test("an unobserved note retries only after a new turn and two ticks", async () => {
-  raise("A", "note");
+test("an unobserved note is queued once, not re-sent on later turns", async () => {
+  const key = raise("A", "note");
   await Promise.resolve();
-  await host.advance(9000);
-  await host.emit("agent_start");
-  await host.advance(1000);
-  expect(host.messages).toHaveLength(1);
-  await host.advance(1000);
-  expect(host.messages.map((m) => m.options)).toEqual([
-    { deliverAs: "nextTurn" },
-    { deliverAs: "nextTurn" },
-  ]);
-  await host.advance(10_000);
-  expect(host.messages).toHaveLength(2);
+  for (let turn = 0; turn < 3; turn++) {
+    await host.emit("agent_start");
+    await host.advance(30_000);
+  }
+  expect(host.messages.map((m) => m.options)).toEqual([{ deliverAs: "nextTurn" }]);
+  expect(rt.state().advisories[key]).toMatchObject({ state: "sent", sends: 1 });
 });
 
 test("the third wake becomes a note and the bucket refills on runtime time", async () => {

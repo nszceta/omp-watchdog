@@ -337,10 +337,11 @@ payloads in `details`.
 `sendMessage` returns nothing, and the host may fold a message into context without starting a turn:
 in plan mode, while a user interrupt is in effect, and under ACP with deferred agent-initiated turns.
 So "delivered" means *in the lead's context*, not *a turn started*. An advisory is `sent` when the
-plugin calls `sendMessage` and `delivered` when it sees its own message at `message_end`. One that is
-still `sent` two ticks later is sent again, at most twice. The plugin does not force a turn the host
-withheld: after a user interrupt the run stays user-driven, and the event is in context for the next
-prompt.
+plugin calls `sendMessage` and `delivered` when it sees its own message at `message_end` or in a
+session entry. A `wake` that is still `sent` two ticks later is sent again, at most twice. A `note` is
+not: the host queues `nextTurn` messages and injects them with the next user prompt, so a resend would
+only queue the same note again. The plugin does not force a turn the host withheld: after a user
+interrupt the run stays user-driven, and the event is in context for the next prompt.
 
 ### 8.2 One delivery per episode
 

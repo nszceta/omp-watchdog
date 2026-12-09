@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- A note is no longer re-sent while the host holds it for the next turn. A `nextTurn` message is
+  queued and injected with the next user prompt, so an autonomous lead kept resending it on later
+  turns; every queued copy arrived together, and one `stall_justified` was sent two or three times.
+  Wakes still retry, because a withheld wake can otherwise be lost.
+
 ### Changed
 
 - A branch tip that moves is no longer delivered as a `tip_moved` note; the move still updates the

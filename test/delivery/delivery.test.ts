@@ -55,6 +55,48 @@ async function restart() {
   await start(host.now());
 }
 
+test("a displayed notice is one readable line per event, not an advisory key", () => {
+  const render = host.renderers.get("omp-watchdog.event");
+  assert(render);
+  const shown = (key: string, payload: object, retraction = false) =>
+    render(
+      {
+        role: "custom",
+        customType: "omp-watchdog.event",
+        content: "",
+        display: true,
+        timestamp: 0,
+        details: {
+          log: join(dir, "run.jsonl"),
+          events: [{ key, seq: 1, ts: 0, retraction, payload }],
+        },
+      },
+      { expanded: false },
+      {} as Parameters<typeof render>[2],
+    );
+  expect(
+    shown("agent_stopped:In1Router", {
+      agentId: "In1Router",
+      reason: "completed",
+      requests: 113,
+      budget: 200,
+    }),
+  ).toBe("In1Router stopped: completed (113/200 requests)");
+  expect(
+    shown("stall_justified:TapRelief@1", {
+      agentId: "TapRelief",
+      minutes: 10,
+      reason: "Final rebuild\n in progress",
+    }),
+  ).toBe("TapRelief needs 10 more min: Final rebuild in progress");
+  expect(
+    shown("handover:Evo", { agentId: "Evo", status: "complete", sha: "55cad6f1234567" }, true),
+  ).toBe("cleared: Evo handed over complete 55cad6f");
+  expect(shown("path_overlap:src/x.ts", { path: "src/x.ts", agents: ["A", "B"] })).toBe(
+    "src/x.ts shared by A, B",
+  );
+});
+
 test("observing the matching custom message commits delivery through restart", async () => {
   const key = raise("A");
   await Promise.resolve();

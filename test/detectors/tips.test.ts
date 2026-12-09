@@ -51,51 +51,21 @@ afterEach(async () => {
 const tips = () =>
   readFrom(join(root, "watchdog", "run.jsonl"), 0).records.filter((r) => r.type === "tip");
 
-test("successive moves of one ref are separate delivered notes, not retractions", async () => {
+test("a move updates the ledger and never messages the lead", async () => {
   const initial = git(repo, "rev-parse", "HEAD");
   await host.advance(15000);
   expect(tips()).toMatchObject([{ worktree: repo, ref, from: initial, to: initial }]);
   expect(host.messages).toEqual([]);
   const first = commit(repo, "first");
   await host.advance(15000);
-  for (const { message } of host.messages)
-    await host.emit("message_end", { message: { role: "custom", ...(message as object) } });
   const second = commit(repo, "second");
-  await host.advance(15000);
   await host.advance(15000);
   expect(tips()).toMatchObject([
     { from: initial, to: initial },
     { ref, worktree: repo, from: initial, to: first },
     { ref, worktree: repo, from: first, to: second },
   ]);
-  expect(host.messages).toMatchObject([
-    {
-      options: { deliverAs: "nextTurn" },
-      message: {
-        details: {
-          events: [
-            {
-              retraction: false,
-              payload: { worktree: repo, ref, agentId: "Main", from: initial, to: first },
-            },
-          ],
-        },
-      },
-    },
-    {
-      options: { deliverAs: "nextTurn" },
-      message: {
-        details: {
-          events: [
-            {
-              retraction: false,
-              payload: { worktree: repo, ref, agentId: "Main", from: first, to: second },
-            },
-          ],
-        },
-      },
-    },
-  ]);
+  expect(host.messages).toEqual([]);
   expect(host.intervalsCreated).toBe(1);
   await host.emit("session_shutdown");
   expect(host.errors).toEqual([]);

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A branch tip that moves is no longer delivered as a `tip_moved` note; the move still updates the
+  status tip and marks a pending hand-over stale. A commit on any tracked worktree used to add one
+  message to the lead's context per tick.
+- A delivered notice renders as one readable line per event
+  (`In1Router stopped: completed (113/200 requests)`, `TapRelief needs 10 more min: …`) instead of
+  the raw advisory key.
+
 ## 0.1.2
 
 ### Fixed

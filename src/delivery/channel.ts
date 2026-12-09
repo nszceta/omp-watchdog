@@ -77,12 +77,81 @@ export function send(rt: Runtime, log: string, events: Advisory[], channel: "wak
   for (const { key } of events) rt.appendRun({ type: "event_state", state: "sent", key, channel });
 }
 
+function text(value: unknown, max = 120) {
+  if (typeof value !== "string" || value === "") return undefined;
+  const line = value.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+function count(value: unknown) {
+  return typeof value === "number" ? String(value) : undefined;
+}
+function shortSha(value: unknown) {
+  return typeof value === "string" && value !== "" ? value.slice(0, 7) : undefined;
+}
+function describe(name: string, subject: string, payload: Record<string, unknown>) {
+  const agent = text(payload.agentId) ?? subject;
+  const minutes = count(payload.minutes);
+  switch (name) {
+    case "agent_stopped": {
+      const requests = count(payload.requests),
+        budget = count(payload.budget);
+      const spent =
+        requests === undefined ? "" : budget === undefined ? requests : `${requests}/${budget}`;
+      return `${agent} stopped: ${text(payload.reason) ?? "unknown"}${spent ? ` (${spent} requests)` : ""}`;
+    }
+    case "stalled":
+      return `${agent} silent for ${minutes ?? "?"} min${text(payload.currentTool) ? ` in ${text(payload.currentTool)}` : ""}`;
+    case "stall_justified":
+      return `${agent} needs ${minutes ?? "?"} more min: ${text(payload.reason) ?? "no reason given"}`;
+    case "handover": {
+      const sha = shortSha(payload.sha),
+        summary = text(payload.summary);
+      return `${agent} handed over ${text(payload.status) ?? "unknown"}${sha ? ` ${sha}` : ""}${summary ? `: ${summary}` : ""}`;
+    }
+    case "checkpoint": {
+      const sha = shortSha(payload.sha);
+      return `${agent} checkpoint${sha ? ` ${sha}` : ""}`;
+    }
+    case "service_unreachable":
+      return `service ${text(payload.name) ?? subject} unreachable${count(payload.port) ? ` on port ${count(payload.port)}` : ""}${payload.cwdMissing === true ? " (directory missing)" : ""}`;
+    case "service_exited": {
+      const code = count(payload.exitCode),
+        reason = text(payload.exitReason);
+      return `service ${text(payload.name) ?? subject} ${text(payload.state) ?? "exited"}${code ? ` (code ${code})` : ""}${reason ? `: ${reason}` : ""}`;
+    }
+    case "memory_pressure":
+      return `memory ${text(payload.level) ?? "pressure"}: ${count(payload.availablePercent) ?? "?"}% available`;
+    case "budget_forecast":
+      return `${agent} at ${count(payload.requests) ?? "?"}/${count(payload.budget) ?? "?"} requests`;
+    case "resume":
+      return `${agent} resume ${count(payload.n) ?? ""} (${text(payload.mode) ?? "mode"})`.trim();
+    case "claim_contradicted":
+      return `claim ${text(payload.claimId) ?? "?"} contradicted by ${agent}`;
+    case "stale_artefact":
+      return `${text(payload.path) ?? subject} stale${text(payload.cause) ? ` (${text(payload.cause)})` : ""}`;
+    case "invariant_violated":
+      return `${text(payload.name) ?? subject} violated by ${agent}`;
+    case "path_overlap":
+    case "worktree_shared": {
+      const shared = Array.isArray(payload.agents)
+        ? payload.agents.filter((item) => typeof item === "string").join(", ")
+        : agent;
+      return `${text(payload.path ?? payload.root) ?? subject} shared by ${shared}`;
+    }
+    default:
+      return `${name}: ${subject}`;
+  }
+}
+function formatEvent({ key, retraction, payload }: EventDetails["events"][number]) {
+  const separator = key.indexOf(":");
+  const name = separator < 0 ? key : key.slice(0, separator);
+  const subject = separator < 0 ? "" : key.slice(separator + 1);
+  const line = describe(name, subject, (payload ?? {}) as Record<string, unknown>);
+  return retraction ? `cleared: ${line}` : line;
+}
+
 export function registerRenderer(rt: Runtime) {
   rt.host.registerMessageRenderer<EventDetails>(customType, ({ details }) =>
-    details?.events
-      .map(
-        ({ key, retraction }) => `${retraction ? "retracted: " : ""}${key.replace(/[\r\n]/g, " ")}`,
-      )
-      .join("\n"),
+    details?.events.map(formatEvent).join("\n"),
   );
 }

@@ -305,7 +305,6 @@ An event has a `name`, a `key` (`<name>:<subject>`), a typed `payload` and a del
 | `handover` | `agentId`, `sha`, `branch`, `status`, `dirty`, `summary`, `claims[]` | wake | the lead acknowledges it, or the tip moves (then `stale`) |
 | `stalled` | `agentId`, `minutes`, `justification?: { at, reason, minutes }`, `currentTool?` | wake | a justification covers the agent, or any activity |
 | `stall_justified` (subject `<agentId>@<fact time>`) | `agentId`, `reason`, `minutes` | note | never (a fact, not a condition) |
-| `tip_moved` | `worktree`, `ref`, `from`, `to`, `agentId?` | note | never (a change, not a condition) |
 | `service_exited` | `name`, `state`, `exitCode?`, `exitReason?` | ledger only when the host already showed it; wake when found by a probe | the service is ready again |
 | `service_unreachable` | `name`, `port`, `cwdMissing` | wake | the port answers and the directory exists |
 | `memory_pressure` | `level: "warn" \| "critical"`, `availablePercent`, `psiSome10?` | note at `warn`, wake at `critical` | below the threshold for two ticks |
@@ -480,7 +479,9 @@ whole minutes since the activity time. A tool call still running at that point i
 `currentTool` set, so a long build reads differently from silence.
 
 Every tick the lead runs one `git for-each-ref refs/heads` per known worktree root and diffs the
-result. A change is `tip_moved`, attributed to the agent whose worktree has that branch checked out.
+result. A change appends a `tip` record, which refreshes the branch tip the status and digest show
+and marks a pending hand-over on that branch stale ([§9.2](#92-hand-over-and-checkpoint)); it is not
+delivered. A branch that disappears shows an empty new tip, and the first sighting is a baseline.
 
 ### 9.5 Claims register
 

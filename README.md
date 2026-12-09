@@ -59,9 +59,9 @@ reported as such. `watchdog_checkpoint({ summary, ... })` records progress in th
 status, and never wakes the lead.
 
 **Branch tips.** Every tick the lead diffs `git for-each-ref refs/heads` for each worktree it knows
-about. A tip that moves raises `tip_moved` with the old and new commits and the agent that has that
-branch checked out; a branch that disappears shows an empty new tip. The first sighting is a
-baseline, not a move.
+about. A tip that moves is recorded in the ledger and updates the status tip, and it marks a pending
+hand-over on that branch stale; it sends no notice. A branch that disappears shows an empty new tip,
+and the first sighting is a baseline.
 
 **Services.** A `bash` call that names its process is recorded as a service, with its readiness port
 and host when it declares them. A launch-completion message then records the state, exit code and

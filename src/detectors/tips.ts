@@ -20,16 +20,8 @@ export const tips: Detector = {
     rt.every(rt.state().policy.tickSeconds, async () => {
       if (!rt.host.active) return;
       const { agents } = rt.state();
-      const roots = new Map<string, Map<string, string>>();
-      for (const agent of Object.values(agents)) {
-        if (!agent.worktree) continue;
-        let owners = roots.get(agent.worktree);
-        if (!owners) {
-          owners = new Map();
-          roots.set(agent.worktree, owners);
-        }
-        if (agent.branch) owners.set(agent.branch.replace(/^refs\/heads\//, ""), agent.id);
-      }
+      const roots = new Set<string>();
+      for (const agent of Object.values(agents)) if (agent.worktree) roots.add(agent.worktree);
       const lead = agents[rt.agentId];
       const cwd = rt.cwd;
       if (lastCwd !== cwd) {
@@ -43,8 +35,8 @@ export const tips: Detector = {
         }
         lastCwd = cwd;
       }
-      if (leadRoot && !roots.has(leadRoot)) roots.set(leadRoot, new Map());
-      for (const [worktree, owners] of roots) {
+      if (leadRoot) roots.add(leadRoot);
+      for (const worktree of roots) {
         const refs = await gitAt(worktree, [
           "for-each-ref",
           "--format=%(refname) %(objectname)",
@@ -57,18 +49,10 @@ export const tips: Detector = {
         function record(ref: string, to: string) {
           const from = previous?.[ref]?.to;
           if (from === to) return;
-          // A first sighting is a durable baseline, not a move (nor a stale handover).
+          // A first sighting is a durable baseline (from equals to), so it stales
+          // nothing. Later moves refresh the owning agent's tip and mark a pending
+          // hand-over stale; a move on its own is not news.
           rt.appendRun({ type: "tip", worktree, ref, from: from ?? to, to });
-          if (from === undefined) return;
-          const subject = `${worktree}:${ref}`;
-          const agentId = owners.get(ref.slice("refs/heads/".length));
-          rt.clear(`tip_moved:${subject}`);
-          rt.raise({
-            name: "tip_moved",
-            subject,
-            class: "note",
-            payload: { worktree, ref, from, to, ...(agentId && { agentId }) },
-          });
         }
         for (const line of refs.stdout.trimEnd().split("\n")) {
           if (!line) continue;
